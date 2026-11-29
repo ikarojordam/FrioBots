@@ -49,7 +49,7 @@ const E = require('./emojis');
 // ═══════════════════════════════════════════════════════════
 // VERSÃO
 // ═══════════════════════════════════════════════════════════
-const BOT_VERSION = 'v7.0.0-beta.2';
+const BOT_VERSION = 'v7.0.0-beta.4';
 const BOT_START_TIME = Date.now();
 
 // ═══════════════════════════════════════════════════════════
@@ -142,6 +142,8 @@ const interactionRouter = createInteractionRouter(client, { ephemeral: MessageFl
   const id=String(i.customId||'');
   const values=i.values||[];
   if((i.isChatInputCommand()&&['hub','roleta'].includes(i.commandName)) || /^(?:roleta|ff[_:]|ffcfg|dev_ff|custom_bet|modal_custom_bet|frio_medpix|bet[_:]|match[_:]|coins[_:])/i.test(id) || (/[a-z]+_pick/.test(id)&&values.some(v=>['apostas','roleta','pixmed'].includes(v)))) {await i.reply({content:'Recurso legado indisponível nesta distribuição.',...(i.guildId?{flags:MessageFlags.Ephemeral}:{})});return false;}
+  // Manager now owns the catalogue and admin/community only; old panels are read-only history.
+  if ((i.isChatInputCommand() && ['config','solicitar','comprar','meubot','ticket','streamer','loja'].includes(i.commandName)) || /^(?:tkt|ticket[_:]|frioai:|cfgstr:|str:|strap:|strcfg:|strq:|panel:|shop[_:]|prod:|coinshop:|dev_criar_apostas|adm_(?:tickets|p_ticket|loja|p_loja)$)/i.test(id) || (['ajuda_pick','adm_cat_pick','dev_cat_pick'].includes(id) && values.some(v=>['tickets','streamers','loja','apostas','roleta'].includes(v)))) {await i.reply({content:'Este painel antigo foi desativado. Use o Frio Tickets ou a vitrine oficial, conforme o serviço.',...(i.guildId?{flags:MessageFlags.Ephemeral}:{})});return false;}
   remapLegacyCommand(i);
 } });
 
@@ -204,12 +206,9 @@ const commerce = require('./commerce.cjs').createCommerce({ client, app, isDevel
 // UPDATE NOTES
 // ═══════════════════════════════════════════════════════════
 const UPDATE_NOTES = [
-  { tag: 'ticket', text: 'sistema de ticket refatorado: /config ticket + /config painel ticket' },
-  { tag: 'streamer', text: 'sistema completo de streamers: fila, canais privados, embed de apostas' },
-  { tag: 'fix', text: 'restaurado rest.api discordapp.com/api v9 (fix Cloudflare)' },
-  { tag: 'fix', text: 'Express bind 0.0.0.0 + diagnóstico de rede inline' },
-  { tag: 'hub', text: 'multi-PIX por mediador com painel dedicado' },
-  { tag: 'public', text: 'versículo do dia automático + /comunidade versiculo' },
+  {tag:'hub', text:'Vitrine oficial de bots no canal escolhido; compra e gerenciamento privados.'},
+  {tag:'fix', text:'Tickets e streamers legados desativados no Manager.'},
+  {tag:'public', text:'Admin, DEV, verificação e comandos comunitários preservados.'},
 ];
 const UPDATE_TAG_LABELS = {
   public: { emoji: '🌟', label: 'Públicos' }, ticket: { emoji: '🎫', label: 'Tickets' },
@@ -5174,7 +5173,7 @@ if (!EmbedBuilder.prototype.__frioMortalBranded) {
   };
   Object.defineProperty(EmbedBuilder.prototype, '__frioMortalBranded', { value: true });
 }
-const ticketGemini = require('./ticket-gemini')({ client, supabase, isTicketStaff, isAdmin });
+const ticketGemini = { matchesInteraction: () => false, handleInteraction: async () => {}, makeRow: () => null, guildStatus: () => 'Desativado — use Frio Tickets' }; // Legacy ticket module disabled.
 
 // ═══════════════════════════════════════════════════════════
 // BOTÕES INTERNOS DA THREAD
@@ -7701,13 +7700,13 @@ function devHub() {
 async function devCatServidor() {
   return {
     embeds: [new EmbedBuilder().setTitle(`${E.discord} Servidor`).setColor('#5865F2')
-      .setDescription(`> ${E.carrinho} Loja\n> ${E.membro} Comunidade\n> ${E.coroa} Organização\n> ${E.gel} Apostas Base\n> 🔗 Entrar via convite\n> ${E.download} Backup\n> ${E.copiar} Renomear\n> 💥 Explosão\n> ${E.sair} Sair\n\n*Setup rápido FF: use o comando secreto no chat.*`)],
+      .setDescription(`> ${E.carrinho} Loja\n> ${E.membro} Comunidade\n> ${E.coroa} Organização\n> 🔗 Entrar via convite\n> ${E.download} Backup\n> ${E.copiar} Renomear\n> 💥 Explosão\n> ${E.sair} Sair`)],
     components: [
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('dev_criar_loja').setLabel('Loja').setEmoji(E.carrinho).setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId('dev_criar_comunidade').setLabel('Comunidade').setEmoji(E.staff).setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId('dev_criar_organizacao').setLabel('Organização').setEmoji(E.coroa).setStyle(ButtonStyle.Success),
-        new ButtonBuilder().setCustomId('dev_criar_apostas').setLabel('Apostas').setEmoji(E.gel).setStyle(ButtonStyle.Primary),
+
       ),
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('dev_entrar_invite').setLabel('Convite').setEmoji(E.setinha).setStyle(ButtonStyle.Primary),
@@ -8762,9 +8761,9 @@ function adminHub() {
       `**Tudo que precisa no servidor, organizado:**\n\n` +
       `${E.discord} **Servidor** — info, backup, anúncios, call\n` +
       `${E.modo} **Gerenciamento** — painéis, configs, sorteios\n` +
-      `${E.mod} **Moderação** — tickets, usuários, manutenção\n` +
+      `${E.mod} **Moderação** — usuários, manutenção\n` +
       `${E.jesus} **Versículo** — configurar versículo do dia\n` +
-      `${E.carrinho} **Loja** — produtos, estoque, PIX`
+      `A venda de bots fica na vitrine oficial.`
     )
     .setFooter({ text: `Painel Admin • ${BOT_VERSION}` })
     .setTimestamp();
@@ -8774,9 +8773,8 @@ function adminHub() {
     .addOptions(
       { label: 'Servidor', description: 'Info, backup, anúncios', value: 'servidor', emoji: E.discord },
       { label: 'Gerenciamento', description: 'Painéis, configurar, sorteios', value: 'gerenciamento', emoji: E.modo },
-      { label: 'Moderação', description: 'Tickets, usuários, manutenção', value: 'moderacao', emoji: E.mod },
+      { label: 'Moderação', description: 'Usuários, manutenção', value: 'moderacao', emoji: E.mod },
       { label: 'Versículo', description: 'Versículo do dia', value: 'versiculo', emoji: E.jesus },
-      { label: 'Loja', description: 'Produtos e estoque', value: 'loja', emoji: E.carrinho },
     );
   return { embeds: [e], components: [new ActionRowBuilder().addComponents(menu)] };
 }
@@ -8822,10 +8820,10 @@ async function admCatGerenciamento() {
 async function admCatModeracao() {
   return {
     embeds: [new EmbedBuilder().setTitle(`${E.mod} Moderação`).setColor('#FF5555')
-      .setDescription(`> ${E.suporte} Tickets\n> ${E.membro} Usuários\n> ${E.config} Manutenção`)],
+      .setDescription(`> ${E.membro} Usuários\n> ${E.config} Manutenção`)],
     components: [
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('adm_tickets').setLabel('Tickets').setEmoji(E.suporte).setStyle(ButtonStyle.Primary),
+
         new ButtonBuilder().setCustomId('adm_usuarios').setLabel('Usuários').setEmoji(E.membro).setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId('adm_manutencao').setLabel('Manutenção').setEmoji(E.modo).setStyle(ButtonStyle.Danger),
         new ButtonBuilder().setCustomId('adm_back').setLabel('Voltar').setEmoji(E.voltar).setStyle(ButtonStyle.Secondary),
@@ -9310,16 +9308,7 @@ function getCommands() {
     new SlashCommandBuilder().setName('admin').setDescription('🛡️ Hub admin').setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('dev').setDescription('👑 Hub dev'),
 
-    // /config reúne o antigo /solicitar: `/config ticket`, `/config streamer`, `/config painel ticket|streamer`
-    new SlashCommandBuilder().setName('config').setDescription('⚙️ Configurações do servidor (admin)')
-      .addSubcommand(x => x.setName('ticket').setDescription('🎫 Gerenciar painéis de ticket'))
-      .addSubcommand(x => x.setName('streamer').setDescription('🎥 Configurar o sistema de streamers'))
-      .addSubcommandGroup(g => g.setName('painel').setDescription('📮 Postar um painel no canal')
-        .addSubcommand(x => x.setName('ticket').setDescription('🎫 Postar painel de ticket')
-          .addIntegerOption(o => o.setName('painel').setDescription('Número do painel (padrão: o primeiro)').setRequired(false).setMinValue(1))
-          .addChannelOption(o => o.setName('canal').setDescription('Canal onde postar (padrão: este)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false)))
-        .addSubcommand(x => x.setName('streamer').setDescription('🎥 Postar painel de streamers')
-          .addChannelOption(o => o.setName('canal').setDescription('Canal onde postar (padrão: este)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false)))),
+
   ];
 }
 
@@ -9372,9 +9361,7 @@ function buildAjudaHome() {
     .setDescription(`Olá! Eu sou o **Frio Bot** ${E.gel}\n\nEscolha um tópico abaixo pra ver tudo que faço. 👇`)
     .addFields(
       { name: '🌟 Comandos Públicos', value: 'ping, perfil, IA, sugestão', inline: false },
-      { name: `${E.suporte} Tickets`, value: 'Sistema personalizável com 6 abas', inline: false },
-      { name: `${E.carrinho} Loja`, value: 'Produtos, estoque, PIX, Mercado Pago', inline: false },
-      { name: `${E.staff} Streamers`, value: 'Fila com mediador dedicado', inline: false },
+      { name: 'Loja de bots', value: 'Vitrine oficial de licenças Premium', inline: false },
       { name: `${E.jesus} Versículo`, value: 'Versículo do dia automático', inline: false },
       { name: `${E.staff} Painel Admin`, value: 'Controles administrativos', inline: false },
       { name: '❓ FAQ', value: 'Perguntas frequentes', inline: false },
@@ -9385,9 +9372,6 @@ function buildAjudaHome() {
   const menu = new StringSelectMenuBuilder().setCustomId('ajuda_pick').setPlaceholder('📚 Escolha um tópico')
     .addOptions(
       { label: 'Comandos Públicos', value: 'publicos', emoji: '🌟' },
-      { label: 'Tickets', value: 'tickets', emoji: '🎫' },
-      { label: 'Loja', value: 'loja', emoji: E.carrinho },
-      { label: 'Streamers', value: 'streamers', emoji: '🎥' },
       { label: 'Versículo', value: 'versiculo', emoji: E.jesus },
       { label: 'Painel Admin', value: 'admin', emoji: E.escudo },
       { label: 'FAQ', value: 'faq', emoji: '❓' },
@@ -9401,7 +9385,7 @@ function buildAjudaPublicos() {
       .addFields(
         { name: `${E.lista} \`/info\``, value: '`ping` • `servidor` • `usuario` • `avatar` • `ajuda`' },
         { name: `${E.membro} \`/perfil\``, value: '`ver` • `aniversario` • `resgatar` (ativa Premium)' },
-        { name: 'Ecossistema', value: '`/comprar` • `/meubot` • `/ajuda`' },
+        { name: 'Ecossistema', value: 'Vitrine oficial • Meus bots' },
         { name: `${E.chat} \`/comunidade\``, value: '`sugestao` • `reportar` • `ia` • `versiculo aleatorio`' },
       )],
     components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('ajuda_back').setLabel('Voltar').setEmoji(E.voltar).setStyle(ButtonStyle.Secondary))],
@@ -11838,10 +11822,10 @@ interactionRouter.register('legacy-core', i => !isDedicatedInteraction(i), async
             embeds: [new EmbedBuilder().setTitle(`${E.suporte} Painéis`).setColor('#9B59B6')],
             components: [
               new ActionRowBuilder().addComponents(
-                new ButtonBuilder().setCustomId('adm_p_ticket').setLabel('Ticket').setEmoji(E.suporte).setStyle(ButtonStyle.Primary),
+
                 new ButtonBuilder().setCustomId('adm_p_verif').setLabel('Verif').setEmoji(E.verificado).setStyle(ButtonStyle.Success),
                 new ButtonBuilder().setCustomId('adm_p_updates').setLabel('Updates').setEmoji(E.evento).setStyle(ButtonStyle.Primary),
-                new ButtonBuilder().setCustomId('adm_p_loja').setLabel('Loja').setEmoji(E.carrinho).setStyle(ButtonStyle.Success),
+
               ),
               new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('adm_back').setLabel('Voltar').setEmoji(E.voltar).setStyle(ButtonStyle.Secondary)),
             ],
@@ -15854,7 +15838,7 @@ client.on('messageCreate', async (m) => {
 // ═══════════════════════════════════════════════════════════
 client.once('ready', async () => {
   require('./siteVerificationWorker').startSiteVerification(client, verificationSettings, DISCORD_CLIENT_SECRET);
-  try { startStoreWorkers(); } catch (e) { console.error('[LOJA] workers:', e.message); }
+  // Loja antiga desativada: commerce.start() é o único worker comercial.
   console.log(`✅ ${client.user.tag} online!`);
   console.log(`🔍 [READY] ${client.guilds.cache.size} guilds...`);
 
@@ -15879,7 +15863,7 @@ client.once('ready', async () => {
   safeInterval(saveAllGuildsBatch, 10 * 60 * 1000, 'SAVE-GUILDS');
   safeInterval(checkVersiculosDia, 10 * 60 * 1000, 'VERSICULOS');
   safeInterval(syncGlobalEventsCache, 5 * 60 * 1000, 'GLOBAL-EVENTS');
-  safeInterval(checkTicketsAutoClose, 5 * 60 * 1000, 'TICKETS-AUTO-CLOSE');
+  // Tickets agora são gerenciados exclusivamente pelo Frio Tickets.
 
   safeInterval(async () => {
     if (await hasActiveGiveaways()) await checkGiveaways();
@@ -15945,7 +15929,7 @@ client.once('ready', async () => {
 
   setTimeout(reconectarTodasCalls, 5000);
 
-  client.user.setActivity('/comprar • Frio Applications', { type: ActivityType.Watching });
+  client.user.setActivity('Frio Applications • Vitrine de bots', { type: ActivityType.Watching });
 
   const bootSys = getSystemInfo();
   await logImportant('UPDATE', `🚀 Bot online — ${client.user.tag}`, {
