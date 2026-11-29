@@ -20,7 +20,7 @@ test('privileged commands restrict use and protect mass changes with confirmatio
   assert.match(source,/makeConfirm\(m,'clearall'/);
   assert.match(source,/makeConfirm\(m,cmd/);
 });
-test('mention reply is targeted and existing music prefix is untouched',()=>{
+test('mention reply is targeted and music prefix is removed',()=>{
   assert.match(source,/Use \*\*\/ajuda\*\*/);
-  assert.match(main,/const MUSIC_PREFIX_RE = \/\^m!/);
+  assert.doesNotMatch(main,/const MUSIC_PREFIX_RE/);
 });

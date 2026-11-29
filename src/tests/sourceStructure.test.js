@@ -4,7 +4,7 @@ const root=path.join(__dirname,'../..');const source=fs.readFileSync(path.join(r
 test('legacy interface handlers migrated to named central router',()=>{
  assert.equal((source.match(/client\.on\('interactionCreate'/g)||[]).length,0);
  assert.match(source,/interactionRouter\.start\(\)/);
- assert.equal((source.match(/interactionRouter\.register\('/g)||[]).length,13);
+ assert.equal((source.match(/interactionRouter\.register\('/g)||[]).length,14);
 });
 test('OAuth panel generates a personal Discord authorization link',()=>{
  assert.match(source,/setURL\(memberAuthorizationUrl\(i.guildId, i.user.id\)\)/);
