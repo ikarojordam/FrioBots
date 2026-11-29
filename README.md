@@ -70,3 +70,11 @@ Se o Supabase é o mesmo nos três bots, use SUPABASE_URL e a chave de servidor 
 - O formulário solicita o e-mail do comprador, encaminhado ao provedor sem persistir no banco comercial ou nos logs desse módulo. Não coleta CPF nem dados bancários no Discord; se a API exigir dados adicionais, a emissão poderá não ser concluída e deve ser revisada pelo responsável. Nenhum dado fictício é enviado em produção.
 - Reutiliza o UUID do pedido como chave de idempotência. Em falha ambígua, consulta a API pelo pedido em vez de criar outro Pix. A aprovação valida o valor, recebedor, moeda, ambiente e vínculo com o pedido antes de conceder licença.
 - Mantém o modo de demonstração não pagável como padrão. Nenhum pagamento real ou teste conectado ao Discord foi realizado. A emissão em produção precisa ser homologada por operador elegível, com credenciais autorizadas. Não há novo SQL além das migrações anteriores. Módulos monetários de apostas permanecem desativados.
+
+## Beta.10 — diagnóstico do carrinho
+
+Se Comprar falhar antes de criar o tópico, o bot indica a etapa e o código do erro. Confira se cart-migration.sql foi executado; guild_id deve aceitar NULL. Consulte [CART_OPEN] e [CART_THREAD] nos logs. Nenhuma alteração no fluxo de pagamento ou SQL nesta versão.
+
+## Beta.11 — painel persistente do carrinho
+- Ações bem-sucedidas no tópico privado registrado atualizam a mensagem original, eliminando a cópia efêmera após a atualização. Erros, ações fora do tópico e dados da área de clientes continuam privados. Não há publicação de cobrança no canal da vitrine.
+- Pix direto validado inclui o QR, copia e cola e, quando retornado e validado, o link oficial `ticket_url` da própria cobrança. Falha de renderização da imagem não elimina o código. O ambiente de demonstração permanece não pagável por padrão; o responsável autorizado deve homologar a emissão real. Nenhuma transação real foi realizada. Não há migração adicional.
