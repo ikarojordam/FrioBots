@@ -1,9 +1,9 @@
 'use strict';
 const crypto=require('node:crypto');
 const {SlashCommandBuilder,EmbedBuilder,ActionRowBuilder,ButtonBuilder,ButtonStyle,ModalBuilder,TextInputBuilder,TextInputStyle,MessageFlags,PermissionFlagsBits,AttachmentBuilder}=require('discord.js');
-const {integrationDb,result,audit}=require('./ecosystem.cjs');
+const {integrationDb,integrationConfigured,result,audit}=require('./ecosystem.cjs');
 function createCommerce({client,app,isDeveloper}) {
-const configured=!!(process.env.FRIO_SHARED_URL&&process.env.FRIO_SHARED_SERVICE_KEY);
+const configured=integrationConfigured();
 const db=configured?integrationDb():null;
 const isDev=isDeveloper;
 const TOKEN=process.env.FRIO_MP_ACCESS_TOKEN, SECRET=process.env.MP_WEBHOOK_SECRET, BASE=String(process.env.PUBLIC_BASE_URL||'').replace(/\/$/,'');
