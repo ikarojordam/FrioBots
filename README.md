@@ -1,11 +1,11 @@
-# Frio Manager 7.0.0-beta.2 — integração na base original
+# Frio Manager 7.0.0-beta.6 — Vitrine, pagamentos e área de clientes
 
 - Este projeto parte do Manager 6.9.7 original. Mantém o banco operacional e o fluxo de verificação; não apague `verifications` ou `verification_panels`.
-- Música removida; conexão silenciosa em call preservada. O painel `/dev` antigo agora possui o botão Ecossistema; `/comprar`, `/meubot`, `/loja_config`, `/logs` e `/ajuda` são rotas adicionais. `/info ajuda` permanece legado.
+- Música removida; conexão silenciosa em call preservada. O painel `/dev` antigo agora possui o botão Ecossistema; `/loja_config` é a rota comercial; compras e gerenciamento são feitos pelos painéis. `/info ajuda` permanece legado.
 - Execute `ecosystem.sql` uma vez no Supabase compartilhado. Se o banco comercial for separado, configure ambas as variáveis FRIO_SHARED_* nos três bots. Caso contrário, use as credenciais originais.
 - Use as variáveis originais e as novas do `.env.example`. Não exponha tokens. `FRIO_MP_ACCESS_TOKEN` é exclusivo para as licenças. Sem as variáveis de integração, o Manager original inicia normalmente e as ações comerciais ficam indisponíveis.
 - Pagamento real exige homologação, conta elegível e credenciais autorizadas do responsável. O modo padrão é teste. Não utilize dados de produção sem backup.
-- O endpoint comercial é `/webhooks/frio-mercadopago`; o health original continua intacto e `/health/commerce` é adicional.
+- O endpoint comercial opcional é `/webhooks/frio-mercadopago`; o health original continua intacto e `/health/commerce` é adicional.
 - A integração é beta; validação local não equivale a teste na Discloud/Discord/Supabase.
 
 ## Módulos preservados
@@ -14,7 +14,7 @@ Base original de verificação OAuth2, painéis, moderação, tickets, loja comu
 
 ## Comandos comerciais
 
-`/dev` → Ecossistema: clientes, instalações, vendas, auditoria, pagamentos, limpeza de avisos do bot e sistema. `/meubot` é o painel do proprietário da licença, `/comprar` abre a compra e `/loja_config` configura o catálogo e a integração de pagamento. As credenciais de produção exigem operador autorizado; teste em sandbox.
+`/dev` → Ecossistema: clientes, instalações, vendas, auditoria, pagamentos, limpeza de avisos do bot e sistema. A vitrine abre a compra, a área de clientes abre as licenças do usuário e `/loja_config` configura o catálogo e a integração de pagamento. As credenciais de produção exigem operador autorizado; teste em sandbox.
 
 ## Teste e migração
 
@@ -23,3 +23,35 @@ Mantenha seu banco operacional, rode o SQL comercial em um projeto separado, con
 
 ## Hotfix Beta.3 — credenciais compartilhadas
 Se o Supabase é o mesmo nos três bots, use SUPABASE_URL e a chave de servidor existente (SUPABASE_SERVICE_ROLE_KEY ou SUPABASE_KEY conforme o projeto). As duas variáveis FRIO_SHARED_* são opcionais e devem estar ambas vazias ou ambas preenchidas. A chave deve ter acesso service_role; não use anon. O SQL e as regras de licença não foram alterados.
+
+
+## Beta.4 — Vitrine e escopo do Manager
+- DEV: `/loja_config vitrine canal:#canal` ou `/dev > Ecossistema > Publicar vitrine`. A mensagem é Components V2 e continua funcional após reiniciar.
+- Cliente: escolher produto na vitrine, conferir preço, Comprar, informar ID/convite do servidor e seguir o checkout existente. Meus bots e Como funciona ficam no mesmo painel; respostas da compra são privadas. Não há mais `/comprar` ou `/meubot` públicos.
+- A publicação cria uma nova mensagem; para substituir uma vitrine anterior, remova a mensagem antiga manualmente. Refaça a publicação quando mudar o catálogo. O checkout confere os valores atuais.
+- Tickets, streamer e loja genérica legados não são registrados nem atendidos nos painéis principais; antigos workers de tickets e loja estão desligados. Código legado e tabelas foram preservados, não há migração destrutiva. Módulos de apostas monetárias continuam desativados.
+- Sem novo SQL: usa o ecosystem.sql da Beta.3. Tickets e Security não precisam ser atualizados nesta etapa.
+- Checkout real depende de configuração autorizada e homologação; os testes locais não comprovam pagamento real.
+
+## Beta.5 — Central comercial Components V2
+- `/loja_config` abre diretamente a central privada DEV, com menus de Produtos, Mercado Pago e Publicar vitrine. Não há necessidade de argumentos slash.
+- Produtos: escolha Security ou Tickets, edite Application ID, preço em centavos e validade; ative o produto explicitamente após configurar. Publique a vitrine após alterar o catálogo. Os preços são validados novamente no checkout.
+- `/dev > Ecossistema`: menu de clientes, instalações, vendas, auditoria, limpeza de avisos, diagnóstico e loja. As telas comerciais, compra e recibos usam Components V2; painéis administrativos legados continuam no formato original.
+- Na Beta.6, as instruções de pagamento da Beta.5 foram substituídas pelas abaixo.
+- SQL compartilhado inalterado. Não há necessidade de atualizar Tickets/Security nesta etapa. Os painéis legados e fluxos desativados da Beta.4 não foram recriados.
+
+## Beta.6 — Uma credencial de pagamento e área de clientes
+- A única credencial Mercado Pago necessária é `FRIO_MP_ACCESS_TOKEN`, configurada como segredo na hospedagem. O responsável autorizado pela conta deve homologar a integração com credenciais de teste. `MP_MODE=test` é o padrão; `MP_MODE` é uma seleção de ambiente, não outra credencial. O prefixo APP_USR não prova o ambiente da credencial. O ambiente de teste não libera licenças reais.
+- `/loja_config > Mercado Pago > Conectar automaticamente`: identifica a conta pela API e salva apenas o Collector ID e o estado da configuração. Testar conexão consulta a conta; não realiza uma cobrança. Não insira segredos em formulários Discord. Desativar bloqueia novas compras, mas não cancela os pedidos pendentes.
+- A confirmação por consulta à API roda a cada 60 segundos quando o bot está pronto, em produção, por lotes limitados, e também pode ser solicitada pelo comprador no painel. O webhook assinado permanece opcional. Para ele, são necessárias a URL HTTPS pública e a assinatura secreta; não são necessárias para a consulta periódica. A confirmação valida o pagamento diretamente, incluindo referência, recebedor, valor, moeda e modo. Não confie em prints de comprovante. Lotes maiores e limites de API podem atrasar a confirmação.
+- Em `/loja_config > Publicar vitrine`, selecione o canal da loja. Em `/loja_config > Publicar área de clientes`, selecione o canal de clientes. Os painéis são separados e as respostas de gerenciamento são privadas. Uma nova publicação não apaga a anterior.
+- O painel da área de clientes tem Gerenciar meu bot e Meus pedidos; listas paginadas de 20 itens e seletor de licença. Cada comprador acessa somente suas licenças e pedidos. DEV mantém consulta administrativa e auditoria. O cliente pode recuperar a autorização e o histórico pelo painel mesmo com DM fechada.
+- Não há novo SQL para quem já instalou ecosystem.sql. Não foi realizado checkout real nem teste de hospedagem. A versão usa a API Checkout Pro de preferências existente, sem migrar para Orders. Módulos monetários de apostas permanecem desativados.
+
+## Catálogo multi-planos — Manager Beta.7 / produtos Beta.4
+- Execute `catalog-migration.sql` **uma única vez** no Supabase compartilhado, depois de `ecosystem.sql`. Migração aditiva: mantém pedidos, licenças, verificação e dados anteriores. Importa o preço/duração antigos para um plano por aplicação.
+- Atualize e inicie Tickets e Security: registram automaticamente o ID da própria aplicação a partir do cliente autenticado. A integração não exige nova variável. Caso a identidade já registrada pertença a outro bot, a aplicação registra um aviso e não substitui o registro silenciosamente.
+- No Manager: `/loja_config > Aplicações e planos > Frio Security/Frio Tickets`. Ao abrir, sincroniza o cadastro com a identidade registrada. Crie planos com preço em reais (0.90 ou 0,90) e duração de 1 a 3650 dias. Até 25 durações distintas por produto; nenhum preço novo é inventado. Ative os planos e a aplicação. A validade continua sendo calculada a partir da confirmação do pagamento.
+- Personalize título, descrição, cor HEX e banner HTTPS, escolha o canal e publique a vitrine individual. Re-publicação no mesmo canal atualiza a mensagem rastreada; ao mudar de canal, tenta remover a publicação anterior do próprio bot. Alterações atualizam a vitrine quando a mensagem ainda está acessível; publique novamente se necessário. Remova manualmente vitrines antigas da Beta.6.
+- A área de clientes independente e as regras de pagamento continuam. O checkout usa o preço/duração do plano selecionado, verifica novamente os valores antes de criar o pedido e preserva o histórico dos pedidos existentes. Plano excluído não revoga licenças já compradas. A ativação de cada licença continua sujeita à validação existente.
+- Pagamentos de teste não liberam licenças reais. Homologação com Discord/Supabase e pagamento continua necessária.
