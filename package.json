@@ -1,7 +1,7 @@
 {
   "name": "frio-manager",
-  "version": "7.0.0-beta.3",
-  "description": "Frio Manager — base original e ecossistema",
+  "version": "7.0.0-beta.6",
+  "description": "Frio Manager \u2014 base original e ecossistema",
   "main": "src/index.js",
   "engines": {
     "node": ">=22 <25"
