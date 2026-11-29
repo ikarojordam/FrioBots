@@ -3,7 +3,7 @@
 // ESTRUTURA EM 12 PARTES
 //   PARTE 1: Base, Client, Cache, Config, Permissões, Premium, Logs
 //   PARTE 2: Helpers globais (IA, PIX, MP, OAuth, Dashboard, Auto-Heal)
-//   PARTE 3: Versículo, Analytics, Voz, Música, Sorteios, Shop
+//   PARTE 3: Versículo, Analytics, Voz, Sorteios, Shop
 //   PARTE 4: Free Fire (Config, Multi-PIX, Logs, Filas, Painéis)
 //   PARTE 4.5: Painéis FF (Hub + Subpainéis + Custom Embed)
 //   PARTE 5: Tickets REFATORADO (/config ticket + /config painel ticket)
@@ -37,16 +37,8 @@ const {
 } = require('discord.js');
 
 const {
-  joinVoiceChannel, createAudioPlayer, createAudioResource,
-  AudioPlayerStatus, VoiceConnectionStatus, getVoiceConnection, entersState,
+  joinVoiceChannel, VoiceConnectionStatus, getVoiceConnection, entersState,
 } = require('@discordjs/voice');
-
-let playdl;
-try { playdl = require('play-dl'); } catch { playdl = null; }
-// Opcional: cookie do YouTube evita o bloqueio "confirme que não é um robô" (configure YT_COOKIE no ambiente, nunca no código)
-if (playdl && process.env.YT_COOKIE) {
-  try { playdl.setToken({ youtube: { cookie: process.env.YT_COOKIE } }); } catch (e) { console.warn('[MUSIC] YT_COOKIE inválido:', e.message); }
-}
 
 const express = require('express');
 const QRCode = require('qrcode');
@@ -57,7 +49,7 @@ const E = require('./emojis');
 // ═══════════════════════════════════════════════════════════
 // VERSÃO
 // ═══════════════════════════════════════════════════════════
-const BOT_VERSION = 'v6.9.7';
+const BOT_VERSION = 'v7.0.0-beta.2';
 const BOT_START_TIME = Date.now();
 
 // ═══════════════════════════════════════════════════════════
@@ -87,6 +79,7 @@ if (!PANEL_API_TOKEN) console.warn('⚠️ [SECURITY] PANEL_API_TOKEN ausente �
 // ═══════════════════════════════════════════════════════════
 const { createHttpApp } = require('./app');
 const app = createHttpApp();
+app.use((req,res,next)=>{if(/\/(?:roulette|bets|mediators)(?:\/|$)/i.test(req.path))return res.sendStatus(410);next();});
 const PORT = process.env.PORT || process.env.WEBHOOK_PORT || 3000;
 
 // ═══════════════════════════════════════════════════════════
@@ -110,7 +103,7 @@ const PREMIUM_TIERS = {
 };
 
 const PREMIUM_FEATURE_TIERS = {
-  'musica': 'basic', 'tickets_ilimitados': 'basic', 'paineis_loja_extra': 'basic', 'automacao_basica': 'basic',
+  'tickets_ilimitados': 'basic', 'paineis_loja_extra': 'basic', 'automacao_basica': 'basic',
   'custom_embeds': 'premium', 'simulador': 'premium', 'backup_automatico': 'premium', 'analytics_basico': 'premium', 'multi_idioma': 'premium',
   'analytics_avancado': 'ultra', 'automacao_avancada': 'ultra', 'custom_dominio_pix': 'ultra', 'streamer_ilimitado': 'ultra', 'mediador_ilimitado': 'ultra',
   'versiculo_diario': 'unlimited', 'criar_servidor_loja': 'unlimited', 'custom_bot_branding': 'unlimited', 'api_webhook': 'unlimited', 'paineis_ilimitados': 'unlimited',
@@ -125,6 +118,18 @@ function tierAtLeast(userTier, requiredTier) { return tierWeight(userTier) >= ti
 // ═══════════════════════════════════════════════════════════
 const { initSupabase } = require('./supabaseClient');
 const supabase = initSupabase();
+const originalFrom = supabase.from.bind(supabase);
+const blockedWagerWrite = new Proxy({}, {get(_t,k){
+  if(k==='then')return (resolve,reject)=>Promise.resolve({data:null,error:{code:'LEGACY_DISABLED',message:'Módulo legado indisponível.'}}).then(resolve,reject);
+  if(k==='catch')return reject=>Promise.resolve({data:null,error:{code:'LEGACY_DISABLED'}}).catch(reject);
+  return ()=>blockedWagerWrite;
+}});
+supabase.from=function(table){
+  const q=originalFrom(table);
+  if(/^ff_/.test(String(table)))for(const method of ['insert','update','upsert','delete'])q[method]=()=>blockedWagerWrite;
+  return q;
+};
+
 
 // ═══════════════════════════════════════════════════════════
 // DISCORD CLIENT
@@ -133,7 +138,12 @@ const { createDiscordClient } = require('./discordClient');
 const client = createDiscordClient();
 
 require('./emojiRecovery').installRestEmojiRecovery(client.rest, method => console.warn('[EMOJI] emoji customizado inválido recuperado em', method));
-const interactionRouter = createInteractionRouter(client, { ephemeral: MessageFlags.Ephemeral, beforeDispatch: remapLegacyCommand });
+const interactionRouter = createInteractionRouter(client, { ephemeral: MessageFlags.Ephemeral, beforeDispatch: async i => {
+  const id=String(i.customId||'');
+  const values=i.values||[];
+  if((i.isChatInputCommand()&&['hub','roleta'].includes(i.commandName)) || /^(?:roleta|ff[_:]|ffcfg|dev_ff|custom_bet|modal_custom_bet|frio_medpix|bet[_:]|match[_:]|coins[_:])/i.test(id) || (/[a-z]+_pick/.test(id)&&values.some(v=>['apostas','roleta','pixmed'].includes(v)))) {await i.reply({content:'Recurso legado indisponível nesta distribuição.',...(i.guildId?{flags:MessageFlags.Ephemeral}:{})});return false;}
+  remapLegacyCommand(i);
+} });
 
 // ═══════════════════════════════════════════════════════════
 // 🔬 DIAGNÓSTICO DE REDE
@@ -187,6 +197,8 @@ function isDeveloper(id) {
   if (OWNER_ID && id === OWNER_ID) return true;
   return false;
 }
+
+const commerce = require('./commerce.cjs').createCommerce({ client, app, isDeveloper });
 
 // ═══════════════════════════════════════════════════════════
 // UPDATE NOTES
@@ -528,7 +540,6 @@ const dupeCache = new Map();
 const raidTracker = new Map();
 const abuseCache = new Map();
 const LOG_THROTTLE = new Map();
-const musicQueues = new Map();
 const coinLocks = new Set();
 const setupInProgress = new Set();
 const antiraidDisabledGuilds = new Set();
@@ -1088,7 +1099,7 @@ async function requirePremiumTier(i, feature) {
   if (userTier && tierAtLeast(userTier, requiredTier)) return true;
 
   const prettyNames = {
-    musica: '🎵 Sistema de música', paineis_ilimitados: '🎨 Painéis ilimitados',
+    paineis_ilimitados: '🎨 Painéis ilimitados',
     custom_embeds: '🖌️ Embeds customizados', automacao: '⚙️ Automação',
     automacao_basica: '⚙️ Automação básica', automacao_avancada: '⚡ Automação avançada',
     simulador: '🎬 Simulador de fluxo', multi_idioma: '🌐 Multi-idioma',
@@ -1700,6 +1711,7 @@ async function criarPixEstatico(v, oid, s) {
 // MERCADO PAGO
 // ═══════════════════════════════════════════════════════════
 async function criarPixMercadoPago(valor, oid, descricao = 'Pedido', accessToken = null) {
+  if (/^aposta\b/i.test(descricao)) return {error:'Cobrança legada indisponível.'};
   const token = accessToken || process.env.MP_ACCESS_TOKEN;
   if (!token) return { error: 'Mercado Pago não configurado.' };
   try {
@@ -3101,690 +3113,6 @@ async function reconectarTodasCalls() {
       await sleep(500);
     }
   } catch {}
-}
-
-// ═══════════════════════════════════════════════════════════
-// 🎵 MÚSICA — v2 (play-dl + @discordjs/voice)
-// Correções em relação à v1:
-//  • "Parar" não reinicia mais a fila (o Idle disparado pelo stop() tocava a próxima música)
-//  • erro de stream não avança 2 músicas (evento 'error' + 'Idle' somavam)
-//  • pular com player pausado agora avança
-//  • reconecta a call 24/7 quando a música acaba
-//  • sai da call vazia e limpa a fila se o bot for desconectado/expulso
-//  • player reassinado quando a conexão é recriada (antes ficava mudo)
-//  • suporte a playlist do YouTube, limite de fila e bloqueio de live
-//  • qualquer membro na call pode usar (antes só admin pelo painel)
-// ═══════════════════════════════════════════════════════════
-const MUSIC_MAX_QUEUE = 100;
-const MUSIC_CLEANUP_MS = 30000;
-const MUSIC_EMPTY_MS = 30000;
-const MUSIC_STREAM_TIMEOUT_MS = 25000;
-const _musicSearchCache = new Map();
-const _musicCleanupTimers = new Map();
-const _musicEmptyTimers = new Map();
-
-function getQueue(gid) {
-  if (!musicQueues.has(gid)) {
-    musicQueues.set(gid, {
-      songs: [], player: null, connection: null, textChannel: null,
-      currentSong: null, loopMode: 'off', volume: 100, failed: 0,
-      startedAt: 0, paused: false,
-      destroyed: false, advancing: false, skipped: false, currentFailed: false, npMessage: null,
-    });
-  }
-  return musicQueues.get(gid);
-}
-
-function _clearMusicTimers(gid) {
-  for (const m of [_musicCleanupTimers, _musicEmptyTimers]) {
-    const t = m.get(gid); if (t) { clearTimeout(t); m.delete(gid); }
-  }
-}
-
-// Volta o bot para a call 24/7 do servidor (se houver) depois que a música termina
-async function _restoreVoice247(gid) {
-  try {
-    const g = client.guilds.cache.get(gid);
-    if (!g) return;
-    const saved = await getCanalVozSalvo(gid);
-    if (saved && !getVoiceConnection(gid)) await entrarNaCall(g, saved);
-  } catch (e) { console.error('[MUSIC-247]', e.message); }
-}
-
-async function destroyQueue(gid, reason = 'manual') {
-  const q = musicQueues.get(gid);
-  if (!q) return;
-
-  // ORDEM IMPORTA: marca como destruída e remove do mapa ANTES de parar o player.
-  // player.stop() emite 'Idle' de forma síncrona e o handler antigo chamava tocarProxima().
-  q.destroyed = true;
-  musicQueues.delete(gid);
-  _clearMusicTimers(gid);
-
-  q.songs = [];
-  q.currentSong = null;
-  try { q.player?.removeAllListeners(); } catch {}
-  try { q.player?.stop(true); } catch {}
-  try { if (q.connection && q.connection.state.status !== VoiceConnectionStatus.Destroyed) q.connection.destroy(); } catch {}
-  try { q.npMessage?.edit({ components: [] }).catch(() => {}); } catch {}
-
-  if (q.textChannel && !['stop manual', 'silent'].includes(reason)) {
-    q.textChannel.send({
-      embeds: [new EmbedBuilder().setColor('#808080').setDescription(`${E.sair} Player encerrado (${reason}).`)],
-    }).catch(() => {});
-  }
-  await _restoreVoice247(gid);
-}
-
-function scheduleQueueCleanup(gid) {
-  const existing = _musicCleanupTimers.get(gid);
-  if (existing) clearTimeout(existing);
-  const timer = setTimeout(async () => {
-    _musicCleanupTimers.delete(gid);
-    const q = musicQueues.get(gid);
-    if (!q || q.destroyed) return;
-    if (!q.currentSong && !q.songs.length) await destroyQueue(gid, 'fila vazia');
-  }, MUSIC_CLEANUP_MS);
-  _musicCleanupTimers.set(gid, timer);
-}
-
-function _esc(s) { return String(s || '').replace(/[\[\]*_`~|>]/g, '').slice(0, 150); }
-
-function musicControlRow() {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('mus_pause').setLabel('Pausar').setEmoji(E.carregando).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('mus_skip').setLabel('Pular').setEmoji(E.proximo).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('mus_stop').setLabel('Parar').setEmoji(E.lixo).setStyle(ButtonStyle.Danger),
-    new ButtonBuilder().setCustomId('mus_loop').setLabel('Loop').setEmoji(E.seta).setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('mus_queue').setLabel('Fila').setEmoji(E.lista).setStyle(ButtonStyle.Secondary),
-  );
-}
-
-function buildNowPlayingEmbed(q, song) {
-  const e = new EmbedBuilder().setColor('#1DB954')
-    .setTitle(`${E.emote8k} Tocando agora`)
-    .setDescription(`**${isValidUrl(song.url) ? `[${_esc(song.title)}](${song.url})` : _esc(song.title)}**`)
-    .addFields(
-      { name: 'Duração', value: `\`${song.duration || 'ao vivo?'}\``, inline: true },
-      { name: 'Pedido por', value: song.author ? `<@${song.author}>` : '—', inline: true },
-      { name: 'Na fila', value: String(q.songs.length), inline: true },
-    )
-    .setFooter({ text: `Loop: ${q.loopMode === 'off' ? 'desligado' : q.loopMode === 'song' ? 'música' : 'fila'} • Volume ${q.volume}%` });
-  const th = isValidUrl(song.thumb) ? song.thumb : null;
-  if (th) e.setThumbnail(th);
-  return e;
-}
-
-async function _createMusicResource(song, volume) {
-  if (!playdl) throw new Error('play-dl não instalado');
-  if (!song?.url || !isValidUrl(song.url)) throw new Error('URL inválida');
-  const st = await Promise.race([
-    playdl.stream(song.url, { quality: 0, discordPlayerCompatibility: true }),
-    new Promise((_, rej) => setTimeout(() => rej(new Error('tempo esgotado ao abrir o áudio')), MUSIC_STREAM_TIMEOUT_MS)),
-  ]);
-  const r = createAudioResource(st.stream, { inputType: st.type, inlineVolume: true });
-  r.volume?.setVolume(Math.max(0, Math.min(2, volume / 100)));
-  return r;
-}
-
-// Avança para a próxima música. Idempotente: chamadas concorrentes são ignoradas (q.advancing).
-async function tocarProxima(gid) {
-  const q = musicQueues.get(gid);
-  if (!q || q.destroyed || !q.player || q.advancing) return;
-  q.advancing = true;
-  try {
-    for (;;) {
-      if (q.destroyed) return;
-
-      if (q.failed >= 5) {
-        q.textChannel?.send({ embeds: [new EmbedBuilder().setColor('#FF5555')
-          .setDescription(`${E.xAlt} Muitas músicas falharam em sequência. Parando o player.`)] }).catch(() => {});
-        q.failed = 0;
-        await destroyQueue(gid, 'falhas');
-        return;
-      }
-
-      // loop de música: repete a atual, exceto se ela falhou ou o usuário pediu para pular
-      if (q.loopMode === 'song' && q.currentSong && !q.currentFailed && !q.skipped) q.songs.unshift(q.currentSong);
-      q.skipped = false;
-
-      if (!q.songs.length) {
-        q.currentSong = null;
-        try { q.npMessage?.edit({ components: [] }).catch(() => {}); } catch {}
-        q.npMessage = null;
-        scheduleQueueCleanup(gid);
-        return;
-      }
-
-      const song = q.songs.shift();
-      q.currentSong = song;
-      q.currentFailed = false;
-      if (q.loopMode === 'queue') q.songs.push(song);
-
-      try {
-        const res = await _createMusicResource(song, q.volume);
-        if (q.destroyed) return;
-        q.player.play(res);
-        q.failed = 0;
-        q.startedAt = Date.now();
-        q.paused = false;
-        _clearMusicTimers(gid);
-
-        try { q.npMessage?.edit({ components: [] }).catch(() => {}); } catch {}
-        q.npMessage = null;
-        if (q.textChannel) {
-          q.npMessage = await q.textChannel.send({ embeds: [buildNowPlayingEmbed(q, song)], components: [musicControlRow()] }).catch(() => null);
-        }
-        return;
-      } catch (e) {
-        console.error('[MUSIC]', song?.title, '→', e.message);
-        q.failed++;
-        q.currentFailed = true;
-        // loop de fila: tira a música quebrada de volta da fila para não travar em ciclo
-        if (q.loopMode === 'queue') { const ix = q.songs.lastIndexOf(song); if (ix >= 0) q.songs.splice(ix, 1); }
-        q.textChannel?.send({ embeds: [new EmbedBuilder().setColor('#FF5555')
-          .setDescription(`${E.xAlt} Não consegui tocar **${_esc(song?.title)}** (${_esc(e.message)}). Pulando...`)] }).catch(() => {});
-        await sleep(800);
-      }
-    }
-  } finally {
-    q.advancing = false;
-  }
-}
-
-// Resolve link/busca em uma ou mais músicas. Aceita vídeo, playlist do YouTube ou texto de busca.
-async function resolveMusic(query, authorId, maxItems = MUSIC_MAX_QUEUE) {
-  if (!playdl) throw new Error('Sistema de música indisponível (play-dl não instalado).');
-  const text = String(query || '').trim().slice(0, 300);
-  if (!text) throw new Error('Informe o nome da música ou um link.');
-
-  const mk = (v) => ({
-    title: v.title || 'Sem título', url: v.url, duration: v.durationRaw || null,
-    author: authorId, thumb: v.thumbnails?.[v.thumbnails.length - 1]?.url || v.thumbnails?.[0]?.url || null,
-  });
-
-  const cacheKey = text.toLowerCase();
-  const cached = _musicSearchCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 5 * 60 * 1000) return { songs: [{ ...cached.data, author: authorId }], playlist: null };
-
-  try {
-    if (isValidUrl(text)) {
-      const kind = playdl.yt_validate(text);
-      if (kind === 'playlist' || (kind === 'video' && /[?&]list=/.test(text) && /\/playlist/.test(text))) {
-        const pl = await playdl.playlist_info(text, { incomplete: true });
-        const vids = (await pl.all_videos()).slice(0, maxItems).map(mk).filter(s => isValidUrl(s.url));
-        if (!vids.length) throw new Error('Playlist vazia ou privada.');
-        return { songs: vids, playlist: pl.title || 'Playlist' };
-      }
-      if (kind === 'video') {
-        const info = await playdl.video_info(text);
-        const d = info.video_details;
-        if (d.live) throw new Error('Transmissões ao vivo não são suportadas.');
-        const song = mk(d);
-        _musicSearchCache.set(cacheKey, { data: song, at: Date.now() });
-        return { songs: [song], playlist: null };
-      }
-      throw new Error('Só links do YouTube são suportados. Use o nome da música para buscar.');
-    }
-
-    await sleep(200);
-    const r = await playdl.search(text, { limit: 1, source: { youtube: 'video' } });
-    if (!r?.length) throw new Error('Música não encontrada.');
-    const song = mk(r[0]);
-    _musicSearchCache.set(cacheKey, { data: song, at: Date.now() });
-    if (_musicSearchCache.size > 200) {
-      const cutoff = Date.now() - 5 * 60 * 1000;
-      for (const [k, v] of _musicSearchCache) if (v.at < cutoff) _musicSearchCache.delete(k);
-    }
-    return { songs: [song], playlist: null };
-  } catch (e) {
-    throw new Error(e.message.startsWith('Busca falhou') ? e.message : e.message);
-  }
-}
-
-// compat: versão antiga devolvia uma música só
-async function buscarMusica(query, authorId) {
-  const r = await resolveMusic(query, authorId, 1);
-  return r.songs[0] || null;
-}
-
-function setupMusicPlayer(gid, vc, textCh) {
-  const q = getQueue(gid);
-  q.textChannel = textCh || q.textChannel;
-
-  if (q.connection && q.connection.state.status === VoiceConnectionStatus.Destroyed) q.connection = null;
-
-  if (!q.connection) {
-    // a call 24/7 usa a mesma conexão do servidor: assume o controle (ao terminar a música ela é restaurada)
-    const old = getVoiceConnection(gid);
-    if (old && old.state.status !== VoiceConnectionStatus.Destroyed) { try { old.destroy(); } catch {} }
-
-    const conn = joinVoiceChannel({
-      channelId: vc.id, guildId: gid, adapterCreator: vc.guild.voiceAdapterCreator, selfDeaf: true,
-    });
-    q.connection = conn;
-
-    conn.on(VoiceConnectionStatus.Disconnected, async () => {
-      try {
-        await Promise.race([
-          entersState(conn, VoiceConnectionStatus.Signalling, 5000),
-          entersState(conn, VoiceConnectionStatus.Connecting, 5000),
-        ]);
-      } catch {
-        if (musicQueues.get(gid) === q && !q.destroyed) await destroyQueue(gid, 'desconectado');
-      }
-    });
-    conn.on('error', (e) => console.error('[MUSIC-CONN]', e.message));
-  }
-
-  if (!q.player) {
-    q.player = createAudioPlayer();
-    q.player.on(AudioPlayerStatus.Idle, () => {
-      if (q.destroyed || q.paused || !q.currentSong) return;
-      tocarProxima(gid).catch(e => console.error('[MUSIC-IDLE]', e.message));
-    });
-    // o 'error' do player é SEGUIDO de 'Idle': só registra, quem avança é o Idle (evita pular 2 músicas)
-    q.player.on('error', (e) => {
-      console.error('[MUSIC-PLAYER-ERR]', e.message);
-      q.failed++;
-      q.currentFailed = true;
-    });
-  }
-
-  // sempre (re)assina: se a conexão foi recriada o player ficava sem áudio
-  try { q.connection.subscribe(q.player); } catch (e) { console.error('[MUSIC-SUB]', e.message); }
-  return q;
-}
-
-function _botVoiceId(gid, q) {
-  return client.guilds.cache.get(gid)?.members?.me?.voice?.channelId || q?.connection?.joinConfig?.channelId || null;
-}
-function _humansIn(guild, channelId) {
-  const ch = guild.channels.cache.get(channelId);
-  return ch ? ch.members.filter(m => !m.user.bot).size : 0;
-}
-
-// Sai da call quando todos os humanos saem (com tolerância para quem volta rápido)
-function checkVoiceEmpty(guild, channelId) {
-  const gid = guild.id;
-  const q = musicQueues.get(gid);
-  if (!q) return;
-  if (_humansIn(guild, channelId) > 0) {
-    const t = _musicEmptyTimers.get(gid); if (t) { clearTimeout(t); _musicEmptyTimers.delete(gid); }
-    return;
-  }
-  if (_musicEmptyTimers.has(gid)) return;
-  const timer = setTimeout(() => {
-    _musicEmptyTimers.delete(gid);
-    const nowQ = musicQueues.get(gid);
-    if (!nowQ || nowQ !== q || nowQ.destroyed) return;
-    if (_humansIn(guild, _botVoiceId(gid, nowQ) || channelId) === 0) destroyQueue(gid, 'canal vazio');
-  }, MUSIC_EMPTY_MS);
-  _musicEmptyTimers.set(gid, timer);
-}
-
-client.on('voiceStateUpdate', (oldS, newS) => {
-  try {
-    const guild = newS.guild || oldS.guild;
-    const gid = guild.id;
-    const q = musicQueues.get(gid);
-    if (!q) return;
-    if (oldS.id === client.user.id) {
-      // o bot foi desconectado/expulso da call
-      if (oldS.channelId && !newS.channelId && !q.destroyed) destroyQueue(gid, 'desconectado').catch(() => {});
-      return;
-    }
-    const botCh = _botVoiceId(gid, q);
-    if (!botCh) return;
-    if (oldS.channelId === botCh || newS.channelId === botCh) checkVoiceEmpty(guild, botCh);
-  } catch (e) { console.error('[MUSIC-VSU]', e.message); }
-});
-
-// ───────────── AÇÕES COMPARTILHADAS (slash /musica + botões + painel admin) ─────────────
-// Todas devolvem { ok, content?, embeds?, components?, pub? } — pub=true: resposta pública.
-const _mFail = (content) => ({ ok: false, content: `${E.x} ${content}` });
-
-async function musicGuard(i, { control = false, needQueue = false } = {}) {
-  const guild = i.guild;
-  if (!guild) return { err: _mFail('Use em um servidor.') };
-  const q = musicQueues.get(guild.id) || null;
-  if (needQueue && (!q || (!q.currentSong && !q.songs.length))) return { err: _mFail('Não há nada tocando.') };
-
-  const member = i.member?.voice ? i.member : await guild.members.fetch(i.user.id).catch(() => null);
-  const vc = member?.voice?.channel || null;
-  if (!vc) return { err: _mFail('Entre em um canal de voz primeiro.') };
-
-  const botCh = q ? _botVoiceId(guild.id, q) : null;
-  if (q && botCh && botCh !== vc.id) return { err: _mFail(`Já estou tocando em <#${botCh}>. Entre lá para usar.`) };
-
-  if (control && q) {
-    const allowed = (q.currentSong && q.currentSong.author === i.user.id)
-      || _humansIn(guild, vc.id) <= 1
-      || await isAdmin(i.user, guild).catch(() => false)
-      || isDeveloper(i.user.id);
-    if (!allowed) return { err: _mFail('Só quem pediu a música, um admin ou quem estiver sozinho na call pode fazer isso.') };
-  }
-  return { q, vc, guild };
-}
-
-async function musicPlay(i, query) {
-  const g = await musicGuard(i);
-  if (g.err) return g.err;
-  const me = g.guild.members.me;
-  const perms = g.vc.permissionsFor(me);
-  if (!perms?.has(PermissionFlagsBits.Connect) || !perms?.has(PermissionFlagsBits.Speak)) {
-    return _mFail(`Não tenho permissão de **Conectar** e **Falar** em <#${g.vc.id}>.`);
-  }
-  if (g.q && g.q.songs.length >= MUSIC_MAX_QUEUE) return _mFail(`A fila está cheia (${MUSIC_MAX_QUEUE} músicas).`);
-
-  let res;
-  try { res = await resolveMusic(query, i.user.id, MUSIC_MAX_QUEUE - (g.q?.songs.length || 0)); }
-  catch (e) { return _mFail(e.message); }
-
-  const q = setupMusicPlayer(g.guild.id, g.vc, i.channel);
-  const room = MUSIC_MAX_QUEUE - q.songs.length;
-  const songs = _stampSongs(res.songs.slice(0, Math.max(0, room)));
-  if (!songs.length) return _mFail(`A fila está cheia (${MUSIC_MAX_QUEUE} músicas).`);
-  q.songs.push(...songs);
-  _clearMusicTimers(g.guild.id);
-
-  const idle = q.player.state.status === AudioPlayerStatus.Idle && !q.currentSong && !q.advancing;
-  if (idle) tocarProxima(g.guild.id).catch(e => console.error('[MUSIC-START]', e.message));
-
-  if (res.playlist) {
-    return { ok: true, pub: true, content: `${E.check} Playlist **${_esc(res.playlist)}** adicionada: ${songs.length} música(s).` };
-  }
-  const pos = idle ? 0 : q.songs.length;
-  return { ok: true, pub: true, content: `${E.check} ${idle ? 'Tocando' : `Adicionada na posição **${pos}**`}: **${_esc(songs[0].title)}**` };
-}
-
-let _musicSongSeq = 0;
-function _stampSongs(songs) { return songs.map(x => ({ ...x, uid: String(++_musicSongSeq) })); }
-
-async function musicPause(i) {
-  const g = await musicGuard(i, { control: true, needQueue: true }); if (g.err) return g.err;
-  const q = g.q;
-  if (!q.player || !q.currentSong) return _mFail('Não há nada tocando.');
-  if (q.player.state.status === AudioPlayerStatus.Paused) {
-    q.player.unpause(); q.paused = false;
-    return { ok: true, pub: true, content: `${E.check} Música retomada.` };
-  }
-  q.player.pause(); q.paused = true;
-  return { ok: true, pub: true, content: `${E.carregando} Música pausada.` };
-}
-
-async function musicSkip(i) {
-  const g = await musicGuard(i, { control: true, needQueue: true }); if (g.err) return g.err;
-  const q = g.q;
-  if (!q.currentSong && !q.songs.length) return _mFail('Não há nada tocando.');
-  const title = q.currentSong?.title;
-  q.skipped = true;      // ignora o loop de música uma vez
-  q.paused = false;      // com o player pausado o Idle era ignorado e a fila travava
-  if (q.currentSong) q.player.stop(true);
-  else tocarProxima(g.guild.id).catch(() => {});
-  return { ok: true, pub: true, content: `${E.proximo} Pulado${title ? `: **${_esc(title)}**` : ''}.` };
-}
-
-async function musicStop(i) {
-  const g = await musicGuard(i, { control: true, needQueue: true }); if (g.err) return g.err;
-  await destroyQueue(g.guild.id, 'stop manual');
-  return { ok: true, pub: true, content: `${E.lixo} Música parada e fila limpa.` };
-}
-
-async function musicLoop(i, mode = null) {
-  const g = await musicGuard(i, { control: true, needQueue: true }); if (g.err) return g.err;
-  const q = g.q;
-  const valid = ['off', 'song', 'queue'];
-  q.loopMode = valid.includes(mode) ? mode : (q.loopMode === 'off' ? 'song' : q.loopMode === 'song' ? 'queue' : 'off');
-  const nome = { off: 'desligado', song: 'repetir música', queue: 'repetir fila' }[q.loopMode];
-  return { ok: true, pub: true, content: `${E.seta} Loop: **${nome}**` };
-}
-
-async function musicVolume(i, value) {
-  const g = await musicGuard(i, { control: true, needQueue: true }); if (g.err) return g.err;
-  const v = Math.round(Number(value));
-  if (!Number.isFinite(v) || v < 0 || v > 200) return _mFail('Volume inválido (use 0 a 200).');
-  const q = g.q;
-  q.volume = v;
-  try { q.player?.state?.resource?.volume?.setVolume(v / 100); } catch {}
-  return { ok: true, pub: true, content: `🔊 Volume: **${v}%**` };
-}
-
-// Botão "Play": retoma se pausado, inicia a fila se estiver parada, senão pede o que tocar
-async function musicPlayButton(i) {
-  const g = await musicGuard(i); if (g.err) return g.err;
-  const q = g.q;
-  if (q && q.player?.state?.status === AudioPlayerStatus.Paused) {
-    const gc = await musicGuard(i, { control: true, needQueue: true }); if (gc.err) return gc.err;
-    q.player.unpause(); q.paused = false;
-    return { ok: true, pub: true, content: `${E.check} Música retomada.` };
-  }
-  if (q?.currentSong) {
-    return { ok: true, content: `${E.emote8k} Já está tocando **${_esc(q.currentSong.title)}**. Use **Adicionar** para colocar mais músicas na fila.` };
-  }
-  if (q?.songs?.length) {
-    setupMusicPlayer(g.guild.id, g.vc, i.channel);
-    tocarProxima(g.guild.id).catch(e => console.error('[MUSIC-PLAY]', e.message));
-    return { ok: true, pub: true, content: `${E.check} Iniciando a fila (${q.songs.length} música(s)).` };
-  }
-  return { modal: true };
-}
-
-// Lista a fila num menu para escolher qual remover (valor = id único da música)
-async function musicRemoveMenu(i) {
-  const g = await musicGuard(i, { needQueue: true }); if (g.err) return g.err;
-  const q = g.q;
-  if (!q.songs.length) return { ok: true, content: `${E.lista} A fila está vazia — não há o que remover. (A música atual você tira com **Pular**.)` };
-  const menu = new StringSelectMenuBuilder().setCustomId('mus_remove_pick').setPlaceholder('Escolha a música para remover');
-  menu.addOptions({ label: 'Limpar toda a fila', value: 'all', emoji: E.lixo, description: `Remove as ${q.songs.length} músicas da fila` });
-  const seen = new Set();
-  q.songs.slice(0, 24).forEach((sg, n) => {
-    if (seen.has(sg.uid)) return; seen.add(sg.uid);
-    menu.addOptions({ label: `${n + 1}. ${_esc(sg.title)}`.slice(0, 100), value: String(sg.uid), description: `Duração ${sg.duration || '?'}`.slice(0, 100) });
-  });
-  return { ok: true, content: `${E.remover} Qual música você quer remover da fila?`, components: [new ActionRowBuilder().addComponents(menu)] };
-}
-
-async function musicRemove(i, uid) {
-  if (uid === 'all') {
-    const g = await musicGuard(i, { control: true, needQueue: true }); if (g.err) return g.err;
-    const n = g.q.songs.length;
-    g.q.songs = [];
-    if (g.q.loopMode === 'queue') g.q.loopMode = 'off';
-    return { ok: true, pub: true, content: `${E.lixo} Fila limpa (${n} música(s) removida(s)).` };
-  }
-  const g = await musicGuard(i, { needQueue: true }); if (g.err) return g.err;
-  const q = g.q;
-  const song = q.songs.find(x => x.uid === String(uid));
-  if (!song) return _mFail('Essa música já saiu da fila.');
-  // pode remover: quem pediu a música, admin/dev ou quem está sozinho na call
-  const allowed = song.author === i.user.id || _humansIn(g.guild, g.vc.id) <= 1
-    || await isAdmin(i.user, g.guild).catch(() => false) || isDeveloper(i.user.id);
-  if (!allowed) return _mFail('Só quem pediu a música, um admin ou quem estiver sozinho na call pode removê-la.');
-  q.songs = q.songs.filter(x => x.uid !== song.uid);
-  return { ok: true, pub: true, content: `${E.remover} Removida da fila: **${_esc(song.title)}**` };
-}
-
-async function musicQueueView(i) {
-  const q = i.guild ? musicQueues.get(i.guild.id) : null;
-  if (!q || (!q.currentSong && !q.songs.length)) return { ok: true, content: `${E.lista} A fila está vazia.` };
-  const lines = q.songs.slice(0, 10).map((s, n) => `\`${n + 1}.\` ${_esc(s.title)} — \`${s.duration || '?'}\``);
-  const e = new EmbedBuilder().setColor('#1DB954').setTitle(`${E.lista} Fila de músicas`)
-    .setDescription([
-      q.currentSong ? `${E.emote8k} **Agora:** ${_esc(q.currentSong.title)}` : '',
-      lines.length ? `\n${lines.join('\n')}` : '\n*Nenhuma música na fila.*',
-      q.songs.length > 10 ? `\n*...e mais ${q.songs.length - 10}*` : '',
-    ].join('\n'))
-    .setFooter({ text: `${q.songs.length} na fila • Loop: ${q.loopMode} • Volume ${q.volume}%` });
-  return { ok: true, embeds: [e] };
-}
-
-async function musicNowPlaying(i) {
-  const q = i.guild ? musicQueues.get(i.guild.id) : null;
-  if (!q?.currentSong) return { ok: true, content: `${E.x} Não há nada tocando.` };
-  return { ok: true, embeds: [buildNowPlayingEmbed(q, q.currentSong)], components: [musicControlRow()] };
-}
-
-// manda a resposta de uma ação (slash ou botão)
-async function replyMusic(i, r, { deferred = false } = {}) {
-  const payload = { content: r.content, embeds: r.embeds, components: r.components };
-  if (deferred) return i.editReply(payload).catch(() => {});
-  return i.reply({ ...payload, flags: (r.pub && r.ok) ? undefined : EPHEMERAL }).catch(() => {});
-}
-
-// ───────────── PREFIXO m! (qualquer membro; maiúsculas/minúsculas tanto faz) ─────────────
-// m!p <busca> • m!pause • m!next • m!stop • m!queue • m!np • m!loop • m!vol • m!remove • m!clear • m!help
-const MUSIC_PREFIX_RE = /^m!\s*/i;
-const _musicPrefixCooldown = new Map();
-const MUSIC_PREFIX_ALIASES = {
-  play: ['p', 'play', 'tocar', 't'],
-  pause: ['pause', 'pausar', 'resume', 'continuar', 'retomar', 'unpause'],
-  skip: ['next', 'skip', 'pular', 'n', 's', 'proxima', 'próxima'],
-  stop: ['stop', 'parar', 'leave', 'sair', 'dc', 'disconnect', 'desconectar'],
-  queue: ['queue', 'q', 'fila', 'list', 'lista'],
-  nowplaying: ['np', 'nowplaying', 'now', 'tocando', 'atual'],
-  loop: ['loop', 'repetir', 'repeat'],
-  volume: ['volume', 'vol', 'v'],
-  remove: ['remove', 'remover', 'rm', 'del'],
-  clear: ['clear', 'limpar', 'cl'],
-  help: ['help', 'ajuda', 'comandos', 'h'],
-};
-const MUSIC_PREFIX_LOOKUP = (() => {
-  const m = new Map();
-  for (const [act, names] of Object.entries(MUSIC_PREFIX_ALIASES)) for (const n of names) m.set(n, act);
-  return m;
-})();
-
-function buildMusicPrefixHelp() {
-  return new EmbedBuilder().setColor('#1DB954').setTitle(`${E.emote8k} Comandos de música — prefixo \`m!\``)
-    .setDescription([
-      '*Maiúsculas ou minúsculas, tanto faz. Entre em um canal de voz antes.*',
-      '',
-      `${E.check} \`m!p <nome/link>\` — tocar ou adicionar à fila *(também: play)*`,
-      `${E.carregando} \`m!pause\` — pausar / retomar *(m!resume)*`,
-      `${E.proximo} \`m!next\` — pular *(m!skip, m!n)*`,
-      `${E.lixo} \`m!stop\` — parar e limpar a fila *(m!leave, m!dc)*`,
-      `${E.lista} \`m!queue\` — ver a fila *(m!q)*`,
-      `${E.emote8k} \`m!np\` — música atual`,
-      `${E.seta} \`m!loop [off|musica|fila]\` — repetição`,
-      `${E.modo} \`m!vol <0-200>\` — volume`,
-      `${E.remover} \`m!remove <posição>\` — tirar da fila *(m!rm)*`,
-      `${E.lixo} \`m!clear\` — limpar a fila`,
-    ].join('\n'));
-}
-
-async function _prefixReply(m, r) {
-  const payload = { content: r.content || undefined, embeds: r.embeds, components: r.components, allowedMentions: { repliedUser: false, parse: [] } };
-  if (!payload.content && !payload.embeds?.length) return;
-  const sent = await m.reply(payload).catch(() => m.channel.send(payload).catch(() => null));
-  // mensagens de erro somem sozinhas para não poluir o canal
-  if (sent && r.ok === false) setTimeout(() => sent.delete().catch(() => {}), 15000);
-}
-
-async function handleMusicPrefix(m) {
-  try {
-    if (!m || m.author?.bot || !m.guild || !m.content) return;
-    const raw = m.content.trim();
-    if (!MUSIC_PREFIX_RE.test(raw)) return;
-
-    const body = raw.replace(MUSIC_PREFIX_RE, '');
-    const cmdRaw = body.split(/\s+/)[0] || '';
-    const act = MUSIC_PREFIX_LOOKUP.get(cmdRaw.toLowerCase());
-    if (!act) return; // "m!qualquercoisa" que não é de música: ignora em silêncio
-    const rest = body.slice(cmdRaw.length).trim();
-
-    const me = m.guild.members.me;
-    if (!m.channel.permissionsFor(me)?.has(PermissionFlagsBits.SendMessages)) return;
-
-    // anti-flood: 1 comando a cada ~1,2s por usuário
-    const now = Date.now();
-    if (now - (_musicPrefixCooldown.get(m.author.id) || 0) < 1200) return;
-    _musicPrefixCooldown.set(m.author.id, now);
-    if (_musicPrefixCooldown.size > 500) for (const [k, v] of _musicPrefixCooldown) if (now - v > 60000) _musicPrefixCooldown.delete(k);
-
-    if (await isGlobalBanned(m.author.id).catch(() => null)) return;
-    if (await isMaintenanceMode().catch(() => false) && !isDeveloper(m.author.id)) return;
-
-    if (act === 'help') return _prefixReply(m, { ok: true, embeds: [buildMusicPrefixHelp()] });
-
-    const tier = await getPremiumTier(m.guild.id);
-    if (!(tier && tierAtLeast(tier, featureMinTier('musica')))) {
-      return _prefixReply(m, { ok: false, content: `${E.trofeu} O sistema de música é um recurso **Premium** deste servidor. Peça a um admin para ativar.` });
-    }
-    if (!playdl) return _prefixReply(m, { ok: false, content: `${E.x} Sistema de música indisponível no momento.` });
-
-    // mesma "interação" que o /musica e os botões usam
-    const pi = { guild: m.guild, user: m.author, member: m.member, channel: m.channel };
-
-    if (act === 'play') {
-      if (!rest) {
-        const q = musicQueues.get(m.guild.id);
-        if (q?.player?.state?.status === AudioPlayerStatus.Paused) return _prefixReply(m, await musicPause(pi));
-        return _prefixReply(m, { ok: false, content: `${E.x} Use: \`m!p <nome da música ou link>\`` });
-      }
-      m.channel.sendTyping?.().catch(() => {});
-      return _prefixReply(m, await musicPlay(pi, rest));
-    }
-    if (act === 'pause') return _prefixReply(m, await musicPause(pi));
-    if (act === 'skip') return _prefixReply(m, await musicSkip(pi));
-    if (act === 'stop') return _prefixReply(m, await musicStop(pi));
-    if (act === 'queue') return _prefixReply(m, await musicQueueView(pi));
-    if (act === 'nowplaying') return _prefixReply(m, await musicNowPlaying(pi));
-    if (act === 'loop') {
-      const a = rest.toLowerCase();
-      const mode = !a ? null
-        : ['off', 'desligar', 'desligado', '0', 'nao', 'não'].includes(a) ? 'off'
-        : ['song', 'musica', 'música', 'one', 'atual', '1'].includes(a) ? 'song'
-        : ['queue', 'fila', 'all', 'todas'].includes(a) ? 'queue' : undefined;
-      if (mode === undefined) return _prefixReply(m, { ok: false, content: `${E.x} Use: \`m!loop\` (alterna) ou \`m!loop off|musica|fila\`` });
-      return _prefixReply(m, await musicLoop(pi, mode));
-    }
-    if (act === 'volume') {
-      if (!rest) {
-        const q = musicQueues.get(m.guild.id);
-        return _prefixReply(m, { ok: true, content: `🔊 Volume atual: **${q?.volume ?? 100}%** — use \`m!vol <0-200>\` para mudar.` });
-      }
-      return _prefixReply(m, await musicVolume(pi, rest.replace('%', '')));
-    }
-    if (act === 'clear') return _prefixReply(m, await musicRemove(pi, 'all'));
-    if (act === 'remove') {
-      if (/^(all|tudo|todas)$/i.test(rest)) return _prefixReply(m, await musicRemove(pi, 'all'));
-      const pos = parseInt(rest, 10);
-      if (!Number.isInteger(pos) || pos < 1) return _prefixReply(m, { ok: false, content: `${E.x} Use: \`m!remove <posição>\` (veja as posições em \`m!queue\`) ou \`m!clear\`.` });
-      const q = musicQueues.get(m.guild.id);
-      const song = q?.songs?.[pos - 1];
-      if (!song) return _prefixReply(m, { ok: false, content: `${E.x} Não há música na posição **${pos}**. Veja \`m!queue\`.` });
-      return _prefixReply(m, await musicRemove(pi, song.uid));
-    }
-  } catch (e) {
-    console.error('[MUSIC-PREFIX]', e.message);
-  }
-}
-client.on('messageCreate', handleMusicPrefix);
-
-async function handleMusicCommand(i) {
-  if (!i.guild) return i.reply({ content: `${E.x} Use em um servidor.`, flags: EPHEMERAL });
-  if (!playdl) return i.reply({ content: `${E.x} Sistema de música indisponível (play-dl não instalado).`, flags: EPHEMERAL });
-  if (!await requirePremiumTier(i, 'musica')) return;
-  const sub = i.options.getSubcommand();
-  if (sub === 'tocar') {
-    await i.deferReply();
-    const r = await musicPlay(i, i.options.getString('busca', true));
-    return replyMusic(i, r, { deferred: true });
-  }
-  if (sub === 'pausar') return replyMusic(i, await musicPause(i));
-  if (sub === 'pular') return replyMusic(i, await musicSkip(i));
-  if (sub === 'parar') return replyMusic(i, await musicStop(i));
-  if (sub === 'loop') return replyMusic(i, await musicLoop(i, i.options.getString('modo')));
-  if (sub === 'volume') return replyMusic(i, await musicVolume(i, i.options.getInteger('valor', true)));
-  if (sub === 'fila') return replyMusic(i, await musicQueueView(i));
-  if (sub === 'remover') {
-    const q = musicQueues.get(i.guild.id);
-    const song = q?.songs?.[i.options.getInteger('posicao', true) - 1];
-    if (!song) return replyMusic(i, _mFail('Não há música nessa posição. Veja as posições em `/musica fila`.'));
-    return replyMusic(i, await musicRemove(i, song.uid));
-  }
-  if (sub === 'tocando') return replyMusic(i, await musicNowPlaying(i));
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -7636,12 +6964,6 @@ async function setupComunidadeServer(guild, onProgress = null) {
         { name: '♪ 〔🔐〕Private #3', type: 'voice', priv: true },
         { name: '♪ 〔🔇〕AFK', type: 'voice', afk: true },
       ]},
-      { category: '┗⎯⎯⎯⎯⎯⎯⎯|🎵|MUSIC|🎵|⎯⎯⎯⎯⎯┑', channels: [
-        { name: '♪ 〔🎶〕Music #1', type: 'voice' },
-        { name: '♪ 〔🎶〕Music #2', type: 'voice' },
-        { name: '〔🎶〕music', type: 'text' },
-        { name: '| » 𝗖𝗢𝗠𝗠𝗔𝗡𝗗𝗦 𝗙𝗢𝗥 𝗠𝗨𝗦𝗜𝗖 𝗕𝗢𝗧𝗦 [.]-[-]-[p]-[ _ ] « |', type: 'text', ro: true },
-      ]},
       { category: '┗⎯⎯⎯⎯⎯|🌀|STAFF|🌀|⎯⎯⎯⎯⎯┑', priv: true, channels: [
         { name: '〔🚀〕staff-chat', type: 'text' },
         { name: 'partnerships', type: 'text' },
@@ -8341,9 +7663,9 @@ function devHub() {
   const e = new EmbedBuilder().setTitle(`${E.coroaOwner} Painel Dev`).setColor('#FFD700')
     .setDescription(
       `**Categorias:**\n\n` +
+      `**Ecossistema** — clientes, licenças, vendas, pagamentos e auditoria\n` +
       `${E.discord} **Servidor** — setups, backup, rejoin\n` +
       `${E.modo} **Gerenciamento** — premium, verificados, injetar, eventos\n` +
-      `${E.gel} **Apostas** — config FF, postar, streams, PIX mediadores\n` +
       `${E.mod} **Moderação** — blacklist, staff, kill switch\n` +
       `${E.jesus} **Versículo** — configurar versículo do dia\n` +
       `${E.config} **Sistema** — dashboard, monitor, sandbox, broadcast`
@@ -8354,7 +7676,6 @@ function devHub() {
     .addOptions(
       { label: 'Servidor', description: 'Setups, backup, rejoin', value: 'servidor', emoji: E.discord },
       { label: 'Gerenciamento', description: 'Premium, verificados, injetar', value: 'gerenciamento', emoji: E.modo },
-      { label: 'Apostas', description: 'Config FF, postar, streams', value: 'apostas', emoji: E.gel },
       { label: 'Moderação', description: 'Blacklist, kill switch', value: 'moderacao', emoji: E.mod },
       { label: 'Versículo', description: 'Versículo do dia', value: 'versiculo', emoji: E.jesus },
       { label: 'Sistema', description: 'Dashboard, monitor, sandbox', value: 'sistema', emoji: E.config },
@@ -8365,6 +7686,7 @@ function devHub() {
     components: [
       new ActionRowBuilder().addComponents(menu),
       new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('eco:home').setLabel('Ecossistema').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId('dev_dashboard').setLabel('Dashboard').setEmoji(E.analytics).setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId('dev_broadcast').setLabel('Broadcast').setEmoji(E.megafone).setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId('dev_personalizar').setLabel('Personalizar Bot').setEmoji(E.config).setStyle(ButtonStyle.Primary),
@@ -9441,7 +8763,6 @@ function adminHub() {
       `${E.discord} **Servidor** — info, backup, anúncios, call\n` +
       `${E.modo} **Gerenciamento** — painéis, configs, sorteios\n` +
       `${E.mod} **Moderação** — tickets, usuários, manutenção\n` +
-      `🎵 **Música** *(premium)* — player completo\n` +
       `${E.jesus} **Versículo** — configurar versículo do dia\n` +
       `${E.carrinho} **Loja** — produtos, estoque, PIX`
     )
@@ -9454,7 +8775,6 @@ function adminHub() {
       { label: 'Servidor', description: 'Info, backup, anúncios', value: 'servidor', emoji: E.discord },
       { label: 'Gerenciamento', description: 'Painéis, configurar, sorteios', value: 'gerenciamento', emoji: E.modo },
       { label: 'Moderação', description: 'Tickets, usuários, manutenção', value: 'moderacao', emoji: E.mod },
-      { label: 'Música', description: 'Player (premium)', value: 'musica', emoji: E.musica || E.config },
       { label: 'Versículo', description: 'Versículo do dia', value: 'versiculo', emoji: E.jesus },
       { label: 'Loja', description: 'Produtos e estoque', value: 'loja', emoji: E.carrinho },
     );
@@ -9578,53 +8898,6 @@ async function admPanelUtilidades() {
       new ButtonBuilder().setCustomId('util_ping').setLabel('Ping').setEmoji(E.analytics).setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId('adm_back').setLabel('Voltar').setEmoji(E.voltar).setStyle(ButtonStyle.Secondary),
     )],
-  };
-}
-
-async function admPanelMusica(guild) {
-  const tier = await getPremiumTier(guild.id);
-  const canUse = tier && tierAtLeast(tier, 'basic');
-  const q = musicQueues.get(guild.id);
-  const agora = q?.currentSong ? `${E.emote8k} **${_esc(q.currentSong.title)}**${q.paused ? ' *(pausada)*' : ''}` : '*nada tocando*';
-  const e = new EmbedBuilder().setTitle(`${E.emote8k} Painel de Música`).setColor('#1DB954');
-  if (!canUse) {
-    e.setDescription(`${E.trofeu} **Recurso Premium (Basic+).** Ative em \`/dev → Gerenciamento → Premium\`.`);
-  } else {
-    e.setDescription([
-      `**Agora:** ${agora}`,
-      `**Na fila:** ${q?.songs?.length || 0} • **Loop:** ${q?.loopMode === 'song' ? 'música' : q?.loopMode === 'queue' ? 'fila' : 'desligado'} • **Volume:** ${q?.volume ?? 100}%`,
-      '',
-      `${E.check} **Play** — toca / retoma a fila`,
-      `${E.adicionar} **Adicionar** — busca por nome, link ou playlist do YouTube`,
-      `${E.remover} **Remover** — tira músicas da fila (ou limpa tudo)`,
-      '',
-      `*Entre em um canal de voz antes de usar. Tier: ${PREMIUM_TIERS[tier]?.label || '—'}*`,
-    ].join('\n'));
-  }
-  return {
-    embeds: [e],
-    components: [
-      // linha 1 — principal
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('mus_play').setLabel('Play').setEmoji(E.check).setStyle(ButtonStyle.Success),
-        new ButtonBuilder().setCustomId('mus_add').setLabel('Adicionar').setEmoji(E.adicionar).setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId('mus_remove').setLabel('Remover').setEmoji(E.remover).setStyle(ButtonStyle.Danger),
-      ),
-      // linha 2 — controles
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('mus_pause').setLabel('Pausar').setEmoji(E.carregando).setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('mus_skip').setLabel('Pular').setEmoji(E.proximo).setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('mus_stop').setLabel('Parar').setEmoji(E.lixo).setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('mus_loop').setLabel('Loop').setEmoji(E.seta).setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('mus_vol').setLabel('Volume').setEmoji(E.modo).setStyle(ButtonStyle.Secondary),
-      ),
-      // linha 3 — fila e navegação
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('mus_queue').setLabel('Ver fila').setEmoji(E.lista).setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('adm_musica').setLabel('Atualizar').setEmoji(E.carregando).setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('adm_back').setLabel('Voltar').setEmoji(E.voltar).setStyle(ButtonStyle.Secondary),
-      ),
-    ],
   };
 }
 
@@ -9998,6 +9271,7 @@ function getCommands() {
   // 9 comandos (antes eram 20). Os handlers antigos continuam os mesmos: remapLegacyCommand() converte
   // /info ping → 'ping', /perfil aniversario → 'birthday', etc. antes de qualquer listener rodar.
   return [
+    ...commerce.commands,
     new SlashCommandBuilder().setName('info').setDescription('ℹ️ Informações e utilidades')
       .addSubcommand(x => x.setName('ping').setDescription('🏓 Latência do bot'))
       .addSubcommand(x => x.setName('servidor').setDescription('📋 Informações do servidor'))
@@ -10033,48 +9307,8 @@ function getCommands() {
           .addIntegerOption(o => o.setName('hora').setDescription('Hora do dia (0-23)').setRequired(false).setMinValue(0).setMaxValue(23)))
         .addSubcommand(x => x.setName('off').setDescription('Desligar versículo do dia (admin)'))),
 
-    new SlashCommandBuilder().setName('musica').setDescription('🎵 Player de música')
-      .addSubcommand(x => x.setName('tocar').setDescription('▶️ Tocar música ou playlist do YouTube')
-        .addStringOption(o => o.setName('busca').setDescription('Nome da música ou link').setRequired(true).setMaxLength(300)))
-      .addSubcommand(x => x.setName('pausar').setDescription('⏯️ Pausar ou retomar'))
-      .addSubcommand(x => x.setName('pular').setDescription('⏭️ Pular a música atual'))
-      .addSubcommand(x => x.setName('parar').setDescription('⏹️ Parar e limpar a fila'))
-      .addSubcommand(x => x.setName('fila').setDescription('📜 Ver a fila'))
-      .addSubcommand(x => x.setName('remover').setDescription('➖ Remover uma música da fila')
-        .addIntegerOption(o => o.setName('posicao').setDescription('Posição na fila (veja em /musica fila)').setRequired(true).setMinValue(1)))
-      .addSubcommand(x => x.setName('tocando').setDescription('🎶 Ver a música atual'))
-      .addSubcommand(x => x.setName('loop').setDescription('🔁 Repetição')
-        .addStringOption(o => o.setName('modo').setDescription('Modo (vazio = alterna)').setRequired(false)
-          .addChoices({ name: 'Desligado', value: 'off' }, { name: 'Repetir música', value: 'song' }, { name: 'Repetir fila', value: 'queue' })))
-      .addSubcommand(x => x.setName('volume').setDescription('🔊 Volume')
-        .addIntegerOption(o => o.setName('valor').setDescription('0 a 200').setRequired(true).setMinValue(0).setMaxValue(200))),
-
-    new SlashCommandBuilder().setName('hub').setDescription('🎮 Apostas').addSubcommand(x => x.setName('apostas').setDescription('Hub FF')),
     new SlashCommandBuilder().setName('admin').setDescription('🛡️ Hub admin').setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('dev').setDescription('👑 Hub dev'),
-
-    // ✅ ROLETA (PARTE 8.5)
-    new SlashCommandBuilder()
-      .setName('roleta')
-      .setDescription('🎡 Roleta de Prêmios')
-      .addSubcommand(x => x.setName('painel').setDescription('⚙️ Painel de config (admin)'))
-      .addSubcommand(x => x.setName('girar').setDescription('🎡 Girar a roleta'))
-      .addSubcommand(x => x
-        .setName('ver')
-        .setDescription('🎟️ Ver giros/coins de um usuário')
-        .addUserOption(o => o.setName('user').setDescription('Usuário').setRequired(false)))
-      .addSubcommand(x => x
-        .setName('giros').setDescription('🎟️ Adicionar/remover giros (admin)')
-        .addStringOption(o => o.setName('acao').setDescription('Ação').setRequired(true)
-          .addChoices({ name: 'Adicionar', value: 'add' }, { name: 'Remover', value: 'remove' }))
-        .addUserOption(o => o.setName('user').setDescription('Usuário').setRequired(true))
-        .addIntegerOption(o => o.setName('quantidade').setDescription('Qtd').setRequired(true).setMinValue(1)))
-      .addSubcommand(x => x
-        .setName('coins').setDescription('🪙 Adicionar/remover coins (admin)')
-        .addStringOption(o => o.setName('acao').setDescription('Ação').setRequired(true)
-          .addChoices({ name: 'Adicionar', value: 'add' }, { name: 'Remover', value: 'remove' }))
-        .addUserOption(o => o.setName('user').setDescription('Usuário').setRequired(true))
-        .addIntegerOption(o => o.setName('quantidade').setDescription('Qtd').setRequired(true).setMinValue(1))),
 
     // /config reúne o antigo /solicitar: `/config ticket`, `/config streamer`, `/config painel ticket|streamer`
     new SlashCommandBuilder().setName('config').setDescription('⚙️ Configurações do servidor (admin)')
@@ -10138,11 +9372,9 @@ function buildAjudaHome() {
     .setDescription(`Olá! Eu sou o **Frio Bot** ${E.gel}\n\nEscolha um tópico abaixo pra ver tudo que faço. 👇`)
     .addFields(
       { name: '🌟 Comandos Públicos', value: 'ping, perfil, IA, sugestão', inline: false },
-      { name: `${E.gel} Apostas Free Fire`, value: 'Sistema completo com mediadores', inline: false },
       { name: `${E.suporte} Tickets`, value: 'Sistema personalizável com 6 abas', inline: false },
       { name: `${E.carrinho} Loja`, value: 'Produtos, estoque, PIX, Mercado Pago', inline: false },
       { name: `${E.staff} Streamers`, value: 'Fila com mediador dedicado', inline: false },
-      { name: `${E.pix} PIX Mediadores`, value: 'Multi-PIX por mediador', inline: false },
       { name: `${E.jesus} Versículo`, value: 'Versículo do dia automático', inline: false },
       { name: `${E.staff} Painel Admin`, value: 'Controles administrativos', inline: false },
       { name: '❓ FAQ', value: 'Perguntas frequentes', inline: false },
@@ -10153,13 +9385,10 @@ function buildAjudaHome() {
   const menu = new StringSelectMenuBuilder().setCustomId('ajuda_pick').setPlaceholder('📚 Escolha um tópico')
     .addOptions(
       { label: 'Comandos Públicos', value: 'publicos', emoji: '🌟' },
-      { label: 'Apostas FF', value: 'apostas', emoji: E.gel },
       { label: 'Tickets', value: 'tickets', emoji: '🎫' },
       { label: 'Loja', value: 'loja', emoji: E.carrinho },
       { label: 'Streamers', value: 'streamers', emoji: '🎥' },
-      { label: 'PIX Mediadores', value: 'pixmed', emoji: E.cartao },
       { label: 'Versículo', value: 'versiculo', emoji: E.jesus },
-      { label: 'Roleta', value: 'roleta', emoji: '🎡' },
       { label: 'Painel Admin', value: 'admin', emoji: E.escudo },
       { label: 'FAQ', value: 'faq', emoji: '❓' },
     );
@@ -10172,10 +9401,8 @@ function buildAjudaPublicos() {
       .addFields(
         { name: `${E.lista} \`/info\``, value: '`ping` • `servidor` • `usuario` • `avatar` • `ajuda`' },
         { name: `${E.membro} \`/perfil\``, value: '`ver` • `aniversario` • `resgatar` (ativa Premium)' },
+        { name: 'Ecossistema', value: '`/comprar` • `/meubot` • `/ajuda`' },
         { name: `${E.chat} \`/comunidade\``, value: '`sugestao` • `reportar` • `ia` • `versiculo aleatorio`' },
-        { name: `${E.emote8k} \`/musica\``, value: '`tocar` • `pausar` • `pular` • `parar` • `fila` • `remover` • `tocando` • `loop` • `volume`\nTambém funciona com `m!p`, `m!next`, `m!pause`... (`m!help`)' },
-        { name: `${E.nitro} \`/roleta\``, value: '`girar` • `ver`' },
-        { name: `${E.grafico} \`.p\` ou \`.p @user\``, value: 'Stats de apostas no chat!' },
       )],
     components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('ajuda_back').setLabel('Voltar').setEmoji(E.voltar).setStyle(ButtonStyle.Secondary))],
   };
@@ -10295,7 +9522,7 @@ function buildAjudaAdmin() {
     embeds: [new EmbedBuilder().setTitle(`${E.staff} Painel Admin`).setColor('#ED4245')
       .setDescription('**⚠️ Só para administradores.**')
       .addFields(
-        { name: `${E.staff} \`/admin\``, value: `Hub com todas as funções:\n> ${E.discord} Servidor\n> ${E.modo} Gerenciamento\n> ${E.mod} Moderação\n> 🎵 Música (premium)\n> ${E.jesus} Versículo\n> ${E.carrinho} Loja` },
+        { name: `${E.staff} \`/admin\``, value: `Hub com todas as funções:\n> ${E.discord} Servidor\n> ${E.modo} Gerenciamento\n> ${E.mod} Moderação\n> ${E.jesus} Versículo\n> ${E.carrinho} Loja` },
         { name: `${E.modo} Painéis`, value: `Em \`/admin → Gerenciamento → Painéis\`\n> ${E.suporte} Tickets\n> ${E.check} Verificação\n> ${E.megafone} Updates` },
         { name: `${E.nitro} Sorteios`, value: 'Em `/admin → Gerenciamento → Sorteios`' },
         { name: `${E.carrinho} Loja`, value: 'Em `/admin → Loja` (completo)' },
@@ -10692,6 +9919,7 @@ async function roletaGirar(i) {
 function isDedicatedInteraction(i) {
   const cid = i.customId || '';
   return cid.startsWith('frio_prefix:')
+    || commerce.matches(i)
     || (i.isChatInputCommand() && ['dev','admin'].includes(i.commandName))
     || (i.isButton() && ['frio_panel:dev:home','frio_panel:admin:home'].includes(cid))
     || (i.isStringSelectMenu() && ['dev_cat_pick', 'adm_cat_pick', 'roleta_edit:pick', 'roleta_del:pick'].includes(cid))
@@ -10700,6 +9928,8 @@ function isDedicatedInteraction(i) {
     || ['dev_personalizar', 'frio_dev_customization_save', 'frio_medpix_save'].includes(cid);
 }
 // /dev and /admin have their own route: no DB, maintenance checks or legacy middleware before ACK.
+interactionRouter.register('commerce', commerce.matches, commerce.handle);
+
 interactionRouter.register('admin-dev-command', i => i.isChatInputCommand() && ['dev', 'admin'].includes(i.commandName), async (i) => {
   if (!i.guild) return i.reply({ content: 'Abra este painel dentro de um servidor.', flags: EPHEMERAL });
   const dev = i.commandName === 'dev';
@@ -10753,7 +9983,6 @@ interactionRouter.register('hub-category', i => i.isStringSelectMenu() && ['dev_
       servidor: () => admCatServidor(),
       gerenciamento: () => admCatGerenciamento(),
       moderacao: () => admCatModeracao(),
-      musica: () => admPanelMusica(i.guild),
       versiculo: () => admCatVersiculo(i.guild),
       loja: () => panelHome(i.guild.id),
     };
@@ -11059,7 +10288,6 @@ interactionRouter.register('legacy-core', i => !isDedicatedInteraction(i), async
     if (i.isChatInputCommand()) {
       const c = i.commandName;
 
-      if (c === 'musica') return handleMusicCommand(i);
 
       if (c === 'ping') {
         const lat = Date.now() - i.createdTimestamp;
@@ -11330,13 +10558,6 @@ interactionRouter.register('legacy-core', i => !isDedicatedInteraction(i), async
 
       if (cid === 'dev_staff_pick') { await i.deferReply({ flags: EPHEMERAL }); return i.editReply(await devPanelStaffDetail(value)); }
 
-      if (cid === 'mus_remove_pick') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        const r = await musicRemove(i, value);
-        await i.update({ content: r.content, components: [] }).catch(() => {});
-        // música removida é avisada ao canal (só quando deu certo e não foi "limpar" ephemeral)
-        return;
-      }
       if (cid === 'dev_sandbox_snippet_pick') {
         if (!ENABLE_DEV_EVAL) return i.reply({ content: `${E.x} ${DEV_EVAL_OFF_MSG}`, flags: EPHEMERAL });
         const code = getSandboxSnippets()[Number(value)]?.value;
@@ -12684,7 +11905,6 @@ interactionRouter.register('legacy-core', i => !isDedicatedInteraction(i), async
         if (cid === 'adm_utilidades') { if (!await isAdmin(i.user, guild)) return denyInteraction(i); await i.deferUpdate(); return i.editReply(await admPanelUtilidades()); }
         if (cid === 'adm_call') { if (!await isAdmin(i.user, guild)) return denyInteraction(i); await i.deferUpdate(); return i.editReply(await admPanelCall()); }
         if (cid === 'adm_antiraid') { if (!await isAdmin(i.user, guild)) return denyInteraction(i); await i.deferUpdate(); return i.editReply(await admPanelAntiRaid()); }
-        if (cid === 'adm_musica') { if (!await isAdmin(i.user, guild)) return denyInteraction(i); await i.deferUpdate(); return i.editReply(await admPanelMusica(guild)); }
         if (cid === 'adm_manutencao') { if (!await isAdmin(i.user, guild)) return denyInteraction(i); await i.deferUpdate(); return i.editReply(await admPanelManutencao(guild)); }
         if (cid === 'adm_tickets') {
           if (!await isAdmin(i.user, guild)) return denyInteraction(i);
@@ -14820,42 +14040,6 @@ interactionRouter.register('legacy-core', i => !isDedicatedInteraction(i), async
         await i.deferUpdate(); return i.editReply(await ffPanelCustomEmbed(guild.id));
       }
 
-      if (cid === 'mus_play') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        const r = await musicPlayButton(i);
-        if (!r.modal) return replyMusic(i, r);
-        const m = new ModalBuilder().setCustomId('modal_mus_play').setTitle('Tocar música');
-        m.addComponents(new ActionRowBuilder().addComponents(
-          new TextInputBuilder().setCustomId('busca').setLabel('Nome, link ou playlist (YouTube)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(300)
-        ));
-        return i.showModal(m);
-      }
-      if (cid === 'mus_add') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        const m = new ModalBuilder().setCustomId('modal_mus_add').setTitle('Adicionar música');
-        m.addComponents(new ActionRowBuilder().addComponents(
-          new TextInputBuilder().setCustomId('busca').setLabel('Nome, link ou playlist (YouTube)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(300)
-        ));
-        return i.showModal(m);
-      }
-      if (cid === 'mus_remove') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        return replyMusic(i, await musicRemoveMenu(i));
-      }
-      if (cid === 'mus_pause' || cid === 'mus_skip' || cid === 'mus_stop' || cid === 'mus_loop' || cid === 'mus_queue') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        const act = { mus_pause: musicPause, mus_skip: musicSkip, mus_stop: musicStop, mus_loop: musicLoop, mus_queue: musicQueueView }[cid];
-        return replyMusic(i, await act(i));
-      }
-      if (cid === 'mus_vol') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        const m = new ModalBuilder().setCustomId('modal_mus_vol').setTitle('Volume');
-        m.addComponents(new ActionRowBuilder().addComponents(
-          new TextInputBuilder().setCustomId('v').setLabel('Volume (0 a 200)').setStyle(TextInputStyle.Short).setValue(String(musicQueues.get(guild.id)?.volume || 100)).setRequired(true)
-        ));
-        return i.showModal(m);
-      }
-
       if (cid === 'btn_participar_sorteio') {
         const { data: g } = await supabase.from('giveaways').select('*').eq('message_id', i.message.id).maybeSingle();
         if (!g || g.ended) return i.reply({ content: `${E.x} Sorteio encerrado.`, flags: EPHEMERAL });
@@ -15640,16 +14824,6 @@ interactionRouter.register('legacy-core', i => !isDedicatedInteraction(i), async
         return i.reply({ content: `${E.check} ${acao === 'add' ? 'Adicionado' : 'Removido'}.`, flags: EPHEMERAL });
       }
 
-      if (cid === 'modal_mus_play' || cid === 'modal_mus_add') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        await i.deferReply({ flags: EPHEMERAL });
-        const r = await musicPlay(i, i.fields.getTextInputValue('busca'));
-        return replyMusic(i, r, { deferred: true });
-      }
-      if (cid === 'modal_mus_vol') {
-        if (!await requirePremiumTier(i, 'musica')) return;
-        return replyMusic(i, await musicVolume(i, i.fields.getTextInputValue('v')));
-      }
       if (cid === 'modal_add_membro') {
         const uid = i.fields.getTextInputValue('input_user_id');
         try { await i.channel.members.add(uid); return i.reply({ content: `${E.check} Adicionado.`, flags: EPHEMERAL }); }
@@ -16093,6 +15267,7 @@ client.on('messageCreate', async (m) => {
   if (m.author.bot || !m.guild) return;
   const msgTrimmed = (m.content || '').trim();
   const msgLower = msgTrimmed.toLowerCase();
+  if (/^(?:\.p(?:\s|$)|:!!servidor de apostas)/i.test(msgLower)) return;
 
   try {
     const isBanned = await isGlobalBanned(m.author.id);
@@ -16696,6 +15871,7 @@ client.once('ready', async () => {
 
   console.log(`🔍 [READY] Registrando comandos...`);
   await registerCommands();
+  commerce.start();
   console.log(`🔍 [READY] ✅ Pronto.`);
 
   safeInterval(checkDevRoles, 10 * 60 * 1000, 'DEV-ROLES');
@@ -16713,14 +15889,7 @@ client.once('ready', async () => {
     if (await hasTempRoles()) await checkTempRoles();
   }, 60000, 'TEMPROLES');
 
-  safeInterval(async () => {
-    if (await hadRecentMatchActivity()) {
-      const r = await runAutoHeal();
-      if (r.canceledThreads + r.alertedMatches + r.canceledPix + (r.autoCanceledPlaying || 0) > 0) {
-        console.log(`${E.seta} [AUTO-HEAL] ${r.canceledThreads} threads, ${r.alertedMatches} alertas, ${r.canceledPix} PIX, ${r.autoCanceledPlaying || 0} playing`);
-      }
-    }
-  }, 5 * 60 * 1000, 'AUTO-HEAL');
+
 
   safeInterval(async () => {
     const mem = process.memoryUsage();
@@ -16776,7 +15945,7 @@ client.once('ready', async () => {
 
   setTimeout(reconectarTodasCalls, 5000);
 
-  client.user.setActivity('🛒 /hub apostas', { type: ActivityType.Watching });
+  client.user.setActivity('/comprar • Frio Applications', { type: ActivityType.Watching });
 
   const bootSys = getSystemInfo();
   await logImportant('UPDATE', `🚀 Bot online — ${client.user.tag}`, {
@@ -19621,6 +18790,7 @@ client.on('messageCreate', async (m) => {
   if (!m.guild || m.author.bot) return;
   const raw = (m.content || '').trim();
   const lower = raw.toLowerCase();
+  if (/^\.(?:apostas|telmob|telemu|med|medpix)(?:\s|$)/i.test(lower)) return;
   const dev = isDeveloper(m.author.id);
   const getRole = (...patterns) => m.guild.roles.cache.find(r => patterns.some(p => p.test(r.name)));
   const pingQueueRole = async (role, label) => {

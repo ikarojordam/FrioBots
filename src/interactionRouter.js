@@ -20,7 +20,7 @@ function createInteractionRouter(client, options = {}) {
   async function dispatch(interaction) {
     if (!interaction?.isRepliable?.()) return;
     installEmojiRecovery(interaction, method => log('warn', 'invalid_custom_emoji_recovered', { method, id: String(interaction.customId || interaction.commandName || 'unknown'), guild: interaction.guildId || 'DM' }));
-    if (options.beforeDispatch) await options.beforeDispatch(interaction);
+    if (options.beforeDispatch && (await options.beforeDispatch(interaction)) === false) return;
     const startedAt = Date.now();
     const id = String(interaction.customId || (interaction.isChatInputCommand?.() ? `/${interaction.commandName}` : `type:${interaction.type}`));
     const ctx = { id: sanitize(id), guild: interaction.guildId || 'DM', user: interaction.user?.id || 'unknown' };
