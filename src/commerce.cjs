@@ -1,9 +1,8 @@
 'use strict';
 const crypto=require('node:crypto');
 const pix=require('./direct-pix.cjs');
-const hosted=require('./hosted-checkout.cjs');
 const ordersPix=require('./orders-pix.cjs');
-const {providerDiagnostic}=require('./payment-diagnostic.cjs');
+const {providerDiagnostic,formatPaymentDiagnostic}=require('./payment-diagnostic.cjs');
 const {parseGuildReference,cartStage,providerOutcome,safeRequestId}=require('./cart-state.cjs');
 const {paymentEnvironment,paymentStatus}=require('./payment-mode.cjs');
 const {createShopSettings,EVENTS,ROLES}=require('./shop-settings.cjs');
@@ -13,6 +12,7 @@ const {SlashCommandBuilder,EmbedBuilder,ActionRowBuilder,ButtonBuilder,ButtonSty
 const {integrationDb,integrationConfigured,result,audit}=require('./ecosystem.cjs');
 function createCommerce({client,app,isDeveloper}) {
 const configured=integrationConfigured();
+const release=require('../package.json').version;
 const db=configured?integrationDb():null;
 const isDev=isDeveloper;
 const TOKEN=String(process.env.FRIO_MP_ACCESS_TOKEN||'').trim(), SECRET=process.env.MP_WEBHOOK_SECRET, BASE=String(process.env.PUBLIC_BASE_URL||'').replace(/\/$/,'');
@@ -72,8 +72,7 @@ function orderView(o){
  if(demo&&o.status==='pending'){desc+=`\n\n**Pix demonstrativo — NÃO PAGÁVEL**\nEste código apenas testa a interface, não transfere dinheiro.\n\`\`\`\n${demoText(o)}\n\`\`\``; if(demoMode)components.push(row(b(`eco:carttestapprove:${o.id}`,'Simular aprovação',ButtonStyle.Success),b(`eco:cartcancel:${o.id}`,'Cancelar teste',ButtonStyle.Danger)));else components.push(row(b(`eco:cartcancel:${o.id}`,'Encerrar pedido de teste',ButtonStyle.Danger)));}
  else if(['checkout','pending'].includes(o.status)){
   if(pix.direct(o)||ordersPix.owns(o)){desc+='\n\nA emissão ainda precisa ser validada. Não gere outro pedido enquanto houver uma cobrança em análise.';components.push(row(b(`eco:check:${o.id}`,'Consultar pedido')));}
-  else if(o.preference_id===hosted.generating){desc+='\n\nO checkout está sendo preparado.';components.push(row(b(`eco:check:${o.id}`,'Consultar pedido')));}
-  else if(o.checkout_url){desc+='\n\nAbra o checkout oficial para escolher o Pix, consultar o QR Code e copiar o código de pagamento. Aguarde a confirmação do provedor.';components.push(row(link(o.checkout_url,'Ir para o pagamento'),b(`eco:check:${o.id}`,'Consultar pagamento')));}
+  else if(o.checkout_url){desc+='\n\nEste pedido foi aberto em uma versão anterior. Consulte o pagamento.';components.push(row(b(`eco:check:${o.id}`,'Consultar pagamento')));}
   else {desc+='\n\nNão há dados de pagamento disponíveis para este pedido. Consulte a equipe se o problema persistir.';components.push(row(b(`eco:check:${o.id}`,'Consultar pedido')));}
  }
  if(['paid','test_paid'].includes(o.status)&&!o.guild_id){
@@ -83,7 +82,7 @@ function orderView(o){
   desc+='\n\nPagamento confirmado. Consulte sua licença na área de clientes.';
   components.push(row(b(`eco:check:${o.id}`,'Consultar licença'),b('eco:storemanage','Gerenciar meu bot')));
  }
- if(o.status==='failed'){desc+='\n\nCobrança não confirmada ou encerrada. Consulte a equipe; o histórico permanece registrado.';components.push(row(b(`eco:cartcancel:${o.id}`,'Fechar carrinho',ButtonStyle.Danger)));}
+ if(o.status==='failed'){desc+='\n\nA tentativa foi encerrada. Se precisar de ajuda, envie o ID deste pedido à equipe para consultar o diagnóstico.';components.push(row(b(`eco:cartcancel:${o.id}`,'Fechar carrinho',ButtonStyle.Danger)));}
  if(o.status==='test_paid')desc+='\n\nFluxo de demonstração concluído. Nenhuma cobrança ou licença real foi criada.';
  if(demoMode&&!demo&&o.status!=='paid')desc+='\n\n**Ambiente de teste.**';
  if(!prod&&!demoMode&&!terminal)desc+='\n\n**Pagamento indisponível: aguarde a configuração do responsável.**';
@@ -97,7 +96,7 @@ async function renderCart(o){if(o.deleted_at)return v2({embeds:[emb('Pedido excl
  try{const data=ordersPix.orderId(o)
   ?ordersPix.display(await mp('/v1/orders/'+ordersPix.orderId(o)),o)
   :pix.displayData(await mp('/v1/payments/'+pix.paymentId(o)),o,true);
- if(data){const children=payload.components[0].components;children[0].content=children[0].content.replace(/^## [^\n]+/,'## Aguardando pagamento').replace('A emissão ainda precisa ser validada. Não gere outro pedido enquanto houver uma cobrança em análise.','Cobrança validada pelo provedor.');children.splice(1,0,{type:10,content:'**Pix copia e cola**\n```\n'+data.code+'\n```'+(data.expiry?'\nVencimento: <t:'+Math.floor(data.expiry/1000)+':F>':'')});if(data.url)children.splice(2,0,json(row(link(data.url,'Abrir cobrança Pix'))));try{const png=await require('qrcode').toBuffer(data.code,{width:420,margin:3,errorCorrectionLevel:'M'});children.splice(1,0,{type:12,items:[{media:{url:'attachment://pix.png'},description:'QR Code Pix da cobrança'}]});payload.files=[new AttachmentBuilder(png,{name:'pix.png'})];}catch(e){console.warn('[CART_QR]',e.code||'render_failed');}}else{payload.components[0].components.splice(1,0,{type:10,content:'Não há um Pix pendente válido para exibir. Consulte o pagamento.'});}}catch{payload.components[0].components.splice(1,0,{type:10,content:'Ainda não consegui validar o Pix com o provedor. Consulte o pagamento; nenhuma nova cobrança será criada.'});}
+ if(data){const children=payload.components[0].components;children[0].content=children[0].content.replace(/^## [^\n]+/,'## Aguardando pagamento').replace('A emissão ainda precisa ser validada. Não gere outro pedido enquanto houver uma cobrança em análise.','Cobrança validada pelo provedor.');children.splice(1,0,{type:10,content:'**Pix copia e cola**\n```\n'+data.code+'\n```'+(data.expiry?'\nVencimento: <t:'+Math.floor(data.expiry/1000)+':F>':'')});try{const png=await require('qrcode').toBuffer(data.code,{width:420,margin:3,errorCorrectionLevel:'M'});children.splice(1,0,{type:12,items:[{media:{url:'attachment://pix.png'},description:'QR Code Pix da cobrança'}]});payload.files=[new AttachmentBuilder(png,{name:'pix.png'})];}catch(e){console.warn('[CART_QR]',e.code||'render_failed');}}else{payload.components[0].components.splice(1,0,{type:10,content:'Não há um Pix pendente válido para exibir. Consulte o pagamento.'});}}catch{payload.components[0].components.splice(1,0,{type:10,content:'Ainda não consegui validar o Pix com o provedor. Consulte o pagamento; nenhuma nova cobrança será criada.'});}
  }else if(o.status==='paid'&&o.guild_id){
  try{const l=await result(db.from('frio_licenses').select('*').eq('order_id',o.id).is('deleted_at',null).maybeSingle());if(l&&l.owner_id===o.buyer_id&&l.state!=='revoked'&&Date.parse(l.expires_at)>Date.now()){
  const p=await product(l.product);if(p&&snow(p.client_id)&&snow(l.guild_id)){payload.components[0].components.push({type:14,divider:true,spacing:1},{type:10,content:'**Sua licença foi liberada.** Use o botão abaixo para autorizar a aplicação no servidor vinculado.'},json(row(link(invite(p,l.guild_id),'Adicionar meu bot'))));}
@@ -173,12 +172,12 @@ app.post('/webhooks/frio-mercadopago',async(req,res)=>{
   return res.sendStatus(200);
  }catch(e){console.warn('[WEBHOOK]',e.message);return res.sendStatus(503);}
 });
-app.get('/health/commerce',(_q,res)=>res.json({ok:client.isReady(),product:'manager',paymentConfigured:!!TOKEN,webhookEnabled,paymentConfirmation:'polling',mode:prod?'production':demoMode?'test':'disabled',modeReason:paymentEnv.reason}));
+app.get('/health/commerce',(_q,res)=>res.json({ok:client.isReady(),product:'manager',release,checkout:'discord_pix',paymentConfigured:!!TOKEN,webhookEnabled,paymentConfirmation:'polling',mode:prod?'production':demoMode?'test':'disabled',modeReason:paymentEnv.reason}));
 // Reconciliation works without public URL/webhook. Bounded rotating pages avoid starving older orders.
 const POLL_INTERVAL=60000, POLL_BATCH=12;
 let polling=false,pendingOffset=0,paidOffset=0;
 async function reconcileOrdersPix(o,provider=null){
- if(!prod||!ordersPix.owns(o)||!snow(o.guild_id))return;
+ if(!prod||!ordersPix.owns(o))return;
  let externalId=ordersPix.orderId(o);
  if(!externalId){
   if(!['pending','checkout'].includes(o.status))return;
@@ -231,19 +230,6 @@ async function reconcileOrdersPix(o,provider=null){
  }
 }
 async function searchOrderPayments(o){
- if(o.preference_id===hosted.generating){
-  const found=await mp('/checkout/preferences/search?'+new URLSearchParams({external_reference:o.id,limit:'20'}));
-  const candidates=Array.isArray(found.elements)?found.elements:[];
-  const ids=[...new Set(candidates.filter(p=>(p.external_reference==null||p.external_reference===o.id)&&hosted.validPreferenceId(p.id)).map(p=>p.id))];
-  if(ids.length!==1)return;
-  const preference=await mp('/checkout/preferences/'+ids[0]);
-  const url=hosted.url(preference,o);
-  if(!url||preference.id!==ids[0])return;
-  const bound=await cartPatch(o,{preference_id:preference.id,checkout_url:url});
-  if(!bound)return;
-  o=bound;
-  await carts.sync(o);
- }
  if(ordersPix.owns(o)){await reconcileOrdersPix(o);return;}
  if(pix.paymentId(o)){await confirmPayment(pix.paymentId(o));return;}
  const query=new URLSearchParams({external_reference:o.id,sort:'date_created',criteria:'desc',range:'date_created',begin_date:'NOW-365DAYS',end_date:'NOW',limit:'20'});
@@ -262,7 +248,7 @@ async function reconcile(){
  if(!configured||polling||!TOKEN||!prod||!client.isReady())return;
  polling=true;
  try{
-  const pending=await result(db.from('frio_orders').select('*').in('status',['checkout','pending']).or('checkout_url.not.is.null,preference_id.like.pix:*,preference_id.like.pix-order:*,preference_id.eq.checkout:generating').order('created_at',{ascending:true}).order('id',{ascending:true}).range(pendingOffset,pendingOffset+POLL_BATCH-1));
+  const pending=await result(db.from('frio_orders').select('*').in('status',['checkout','pending']).or('checkout_url.not.is.null,preference_id.like.pix:*,preference_id.like.pix-order:*').order('created_at',{ascending:true}).order('id',{ascending:true}).range(pendingOffset,pendingOffset+POLL_BATCH-1));
   pendingOffset=pending.length<POLL_BATCH?0:pendingOffset+pending.length;
   for(const o of pending){try{await searchOrderPayments(o);}catch(e){console.warn('[RECONCILE]',e.message);}}
   // Also verify previously approved transactions in batches for refunds/chargebacks.
@@ -366,35 +352,60 @@ async function cartAction(i,action,id){
   }else if(action==='carttestapprove'){
    if(prod||!isDemo(current)||current.status!=='pending'||!demoMode)return edit(i,'Simulação indisponível.');
    fresh=await cartPatch(current,{status:'test_paid'});if(fresh)await auditFor('DEMO_PAYMENT_APPROVED',i.user.id,fresh,{simulation:true});
-  }else if(action==='cartpix'){
+  }else if(['cartpix','cartpixform'].includes(action)){
    if(current.status!=='created'||current.preference_id!=='cart:method')return finishCartReply(i,current,cart,await carts.sync(current,cart));
    if(demoMode){
-    fresh=await cartPatch(current,{status:'pending',preference_id:DEMO_PREFIX+current.id});
+    fresh=await cartPatch(current,{status:'pending',preference_id:DEMO_PREFIX+current.id,guild_id:null});
     if(fresh)await auditFor('DEMO_PIX_CREATED',i.user.id,fresh,{simulation:true});
    }else{
     const cfg=await payConfig();
-    if(!prod||!TOKEN||!cfg?.enabled||cfg.collector_id!==current.collector_id)return edit(i,'Pagamento indisponível. Consulte a equipe.');
-    let body;
+    if(!prod||!TOKEN||!cfg?.enabled||cfg.collector_id!==current.collector_id)return edit(i,'Pix indisponível. Confira a configuração do Mercado Pago com a equipe.');
+    if(action!=='cartpixform')return edit(i,'Clique em Pagar com Pix para informar o e-mail de cobrança.');
+    const email=i.fields.getTextInputValue('value').trim();
+    if(!pix.validEmail(email))return edit(i,'E-mail inválido. Clique em Pagar com Pix para tentar novamente.');
     try{
-     const me=await mp('/users/me');
-     if(String(me.id)!==cfg.collector_id)return edit(i,'A equipe deve reconectar a conta do Mercado Pago.');
-     const methods=await mp('/v1/payment_methods');
-     body=hosted.body(current,label(current.product),methods,webhookEnabled?BASE+'/webhooks/frio-mercadopago?source_news=webhooks':null);
-    }catch(e){console.warn('[CHECKOUT_SETUP]',e.httpStatus||'pix_unavailable');return edit(i,'Não foi possível habilitar o Pix para este pedido. Consulte a equipe.');}
-    const generating=await cartPatch(current,{status:'checkout',preference_id:hosted.generating});
-    if(!generating)return edit(i,'O pedido mudou. Consulte novamente.');
-    try{
-     const preference=await mp('/checkout/preferences',{method:'POST',headers:{'X-Idempotency-Key':generating.id},body:JSON.stringify(body)});
-     const url=hosted.url(preference,generating);
-     if(!url)throw Error('unexpected_preference');
-     fresh=await cartPatch(generating,{preference_id:preference.id,checkout_url:url})||await readOrder(id);
-     await auditFor('PIX_CREATED',i.user.id,fresh,{preference_id:preference.id});
+     const account=await mp('/users/me');
+     if(String(account.id)!==cfg.collector_id||account.tags?.includes('test_user')){
+      await auditFor('CHECKOUT_SETUP_FAILED',i.user.id,current,{reason:'collector_mismatch'});
+      return edit(i,'A equipe precisa conectar a conta de produção do Mercado Pago.');
+     }
     }catch(e){
-     console.warn('[PIX_CREATE]',JSON.stringify({order_id:id,http_status:e.httpStatus||null,...e.providerDiagnostic}));
-     const rejected=[400,401,403,404,422].includes(e.httpStatus);
-     fresh=rejected?await cartPatch(generating,{status:'failed'}):await readOrder(id);
+     await auditFor('CHECKOUT_SETUP_FAILED',i.user.id,current,{http_status:e.httpStatus||null,reason:'account_check_failed',...e.providerDiagnostic});
+     return edit(i,'Não foi possível validar a conta do Mercado Pago. Tente novamente em instantes.');
+    }
+    const body=ordersPix.body(current,email);
+    const generating=await cartPatch(current,{status:'pending',preference_id:ordersPix.pendingMarker,guild_id:null});
+    if(!generating)return edit(i,'O pedido mudou. Consulte novamente.');
+    let provider;
+    try{
+     provider=await mp('/v1/orders',{method:'POST',headers:{'X-Idempotency-Key':generating.id},body:JSON.stringify(body)});
+    }catch(e){
+     const diagnostic={http_status:e.httpStatus||null,reason:e.httpStatus?'provider_error':'request_not_confirmed',...e.providerDiagnostic};
+     const providerId=e.providerBody?.id||e.providerBody?.order?.id;
+     const rejected=[400,401,403,404,422].includes(e.httpStatus)&&!ordersPix.isOrderId(providerId);
+     const changed=await cartPatch(generating,rejected?{status:'failed'}:{preference_id:ordersPix.reviewMarker});
+     console.warn('[PIX_CREATE]',JSON.stringify({order_id:id,...diagnostic}));
+     await auditFor(rejected?'PIX_CREATION_REJECTED':'PIX_CREATION_UNCERTAIN',i.user.id,changed||generating,diagnostic);
+     if(rejected&&changed){
+      await carts.sync(changed,cart);
+      return edit(i,'O Mercado Pago recusou a emissão (HTTP '+e.httpStatus+'). O DEV pode consultar o motivo em Vendas.');
+     }
+     if(ordersPix.isOrderId(providerId)){
+      try{
+       const found=await mp('/v1/orders/'+providerId);
+       if(found.id===providerId)await reconcileOrdersPix(changed||generating,found);
+      }catch(error){console.warn('[PIX_ORDER_REVIEW]',error.httpStatus||'verification_pending');}
+     }
+     fresh=await readOrder(id);
      if(fresh)await carts.sync(fresh,cart);
-     return edit(i,rejected?'O Mercado Pago recusou a emissão. Consulte a equipe.':'Emissão em análise. Use Consultar pedido no carrinho para recuperar o checkout.');
+     return edit(i,'A emissão ficou em análise. Use Consultar pedido no carrinho.');
+    }
+    if(!ordersPix.transaction(provider,generating)){
+     fresh=await cartPatch(generating,{preference_id:ordersPix.reviewMarker})||await readOrder(id);
+     await auditFor('PIX_CREATION_UNCERTAIN',i.user.id,fresh||generating,{reason:'unexpected_response'});
+    }else{
+     fresh=await cartPatch(generating,{preference_id:'pix-order:'+provider.id})||await readOrder(id);
+     if(fresh)await auditFor('PIX_CREATED',i.user.id,fresh,{provider_order_id:provider.id});
     }
    }
   }
@@ -437,7 +448,7 @@ function productModal(k,p){return new ModalBuilder().setCustomId('eco:productfor
 function planModal(id,k,old=null){return new ModalBuilder().setCustomId(old?'eco:planformedit:'+id:'eco:planform:'+k).setTitle(old?'Editar plano':'Criar plano').addComponents(field('name','Nome do plano','Mensal, trimestral, anual...',60,TextInputStyle.Short,true,old?.name),field('price','Preço em reais','0,90 ou 0.90',16,TextInputStyle.Short,true,old?(old.price_cents/100).toFixed(2):''),field('days','Validade em dias','30, 90, 365...',12,TextInputStyle.Short,true,old?String(old.days):''));}
 function planAdmin(p){return {embeds:[emb('Plano | '+safe(p.name),`**Preço:** ${money(p.price_cents)}\n**Validade:** ${p.days} dias\n**Estado:** ${p.enabled?'Ativo':'Desativado'}`)],components:[row(b('eco:planedit:'+p.id,'Editar'),b('eco:plantoggle:'+p.id,p.enabled?'Desativar':'Ativar'),b('eco:plandelete:'+p.id,'Excluir',ButtonStyle.Danger)),row(b('eco:productback:'+p.product,'Voltar'))]};}
 function channelPicker(kind='store',k){return {embeds:[emb(kind==='clients'?'Publicar área de clientes':'Publicar '+label(k),'Selecione o canal de texto. A vitrine da aplicação será independente.')],components:[{type:1,components:[{type:8,custom_id:kind==='clients'?'eco:clientschannel':'eco:storechannel:'+k,placeholder:'Selecione o canal',channel_types:kind==='clients'?[0,5]:[0],min_values:1,max_values:1}]},back()]};}
-async function paymentPanel(){const c=await payConfig();const diagnostic=paymentStatus(paymentEnv,c);return {embeds:[emb('Formas de pagamento | Mercado Pago',`**Status:** ${c?.enabled&&TOKEN?'Ativado':'Desativado'}\n**Conta recebedora:** ${c?.collector_id||'Não identificada'}\n**Access Token:** ${TOKEN?'Configurado':'Ausente'}\n**Diagnóstico:** ${diagnostic}\n**Ambiente:** ${prod?'Produção (operador autorizado)':demoMode?'Teste — não libera licença real':'Não habilitado (MP_MODE)'}\n**Cobrança:** Pix no checkout oficial do Mercado Pago\n**Confirmação:** consulta automática pela API${webhookEnabled?' + webhook opcional':''}\nA única credencial exigida é FRIO_MP_ACCESS_TOKEN, no ambiente seguro. Conectar identifica a conta automaticamente. Nunca cole o token no Discord.`)],components:[row(b('eco:payconnect','Conectar automaticamente',ButtonStyle.Success).setDisabled(!TOKEN),b('eco:paytest','Testar conexão').setDisabled(!TOKEN),b('eco:payoff','Desativar')),back()]};}
+async function paymentPanel(){const c=await payConfig();const diagnostic=paymentStatus(paymentEnv,c);return {embeds:[emb('Formas de pagamento | Mercado Pago',`**Status:** ${c?.enabled&&TOKEN?'Ativado':'Desativado'}\n**Conta recebedora:** ${c?.collector_id||'Não identificada'}\n**Access Token:** ${TOKEN?'Configurado':'Ausente'}\n**Diagnóstico:** ${diagnostic}\n**Ambiente:** ${prod?'Produção (operador autorizado)':demoMode?'Teste — não libera licença real':'Não habilitado (MP_MODE)'}\n**Versão:** ${release}\n**Cobrança:** Pix no carrinho, com e-mail de cobrança\n**Confirmação:** consulta automática pela API${webhookEnabled?' + webhook opcional':''}\nConfigure FRIO_MP_ACCESS_TOKEN no ambiente seguro. Conectar identifica a conta automaticamente.`)],components:[row(b('eco:payconnect','Conectar automaticamente',ButtonStyle.Success).setDisabled(!TOKEN),b('eco:paytest','Testar conexão').setDisabled(!TOKEN),b('eco:payoff','Desativar')),back()]};}
 const esc=s=>String(s??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 function report(rows,title){const html=`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><style>body{background:#101828;color:#dce6f5;font:15px system-ui;margin:32px}h1{color:#81b5ff}article{background:#1c293d;border:1px solid #35445b;border-radius:12px;padding:16px;margin:12px 0}small{color:#a9bedb}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>${esc(title)}</h1><p>${rows.length} registros comerciais • ${esc(now())}</p>${rows.map(r=>`<article><strong>${esc(r.action)}</strong><br><small>${esc(r.created_at)} • ${esc(r.product)}</small><p>Cliente: ${esc(r.owner_id)} · Executor: ${esc(r.actor_id)} · Servidor: ${esc(r.guild_id)}</p><pre>${esc(JSON.stringify(r.detail,null,2))}</pre></article>`).join('')}</html>`;return new AttachmentBuilder(Buffer.from(html),{name:'frio-auditoria.html'});}
 async function change(i,l,patch,action){const changed=await result(db.from('frio_licenses').update({...patch,revision:l.revision+1}).eq('id',l.id).eq('revision',l.revision).select('*'));if(!changed.length)throw Error('Licença mudou. Reabra o painel.');await auditFor(action,i.user.id,changed[0],{before:{owner:l.owner_id,guild:l.guild_id,state:l.state,revision:l.revision},after:{owner:changed[0].owner_id,guild:changed[0].guild_id,state:changed[0].state,revision:changed[0].revision}});return changed[0];}
@@ -494,6 +505,14 @@ async function handler(i){if(i.isChatInputCommand()){const c=i.commandName;if(c=
  if(action==='storeselect'||action==='storepublishform')return reply(i,{content:'Esta vitrine antiga foi substituída. Use a nova vitrine da aplicação.'});
  if(action==='storebuy'&&i.isButton()){const [, ,planId,price,days]=i.customId.split(':');if(!uuid(planId)||!/^\d+$/.test(price||'')||!/^\d+$/.test(days||''))return reply(i,{content:'Selecione um plano na nova vitrine.'});return createOrder(i,planId,price,days);}
  if(action==='storeform'&&i.isModalSubmit())return reply(i,{content:'Esta compra foi atualizada. Abra a vitrine novamente.'});
+ if(action==='cartpix'&&i.isButton()&&uuid(id)&&prod){
+  if(i.channel?.type!==ChannelType.PrivateThread||i.channel.ownerId!==client.user?.id)return reply(i,{content:'Abra o tópico privado do carrinho para pagar.'});
+  return i.showModal(new ModalBuilder().setCustomId(`eco:cartpixform:${id}`).setTitle('Pix • e-mail de cobrança').addComponents(field('value','E-mail de cobrança','Seu e-mail para a cobrança',254)));
+ }
+ if(action==='cartpixform'&&i.isModalSubmit()){
+  await defer(i);
+  return cartAction(i,action,id);
+ }
  if(action==='cartdestination'&&i.isButton()&&uuid(id)){
   return i.showModal(modal(`eco:cartbind:${id}`,'Servidor de destino','value','ID ou convite do servidor'));
  }
@@ -520,7 +539,7 @@ async function handler(i){if(i.isChatInputCommand()){const c=i.commandName;if(c=
  if(action==='orderpick'&&i.isStringSelectMenu()){id=i.values[0];action='check';}
  if(action==='devorderpick'&&i.isStringSelectMenu())id=i.values[0];
  if(action==='devordersearch'&&i.isButton())return i.showModal(modal('eco:devorderform','Buscar pedido','value','ID completo do pedido'));
- if(action==='storehelp'&&i.isButton())return reply(i,{content:'**Como funciona**\nEscolha o bot na vitrine e confira o preço. Seu pedido abre um tópico privado na vitrine. No carrinho, use Finalizar compra e abra o checkout para pagar. Depois da confirmação, informe o servidor de destino para receber a autorização. Você pode comprar Frio Tickets e Frio Security para o mesmo servidor (uma licença por aplicação). No canal da área de clientes, use Gerenciar meu bot ou Meus pedidos. As respostas são privadas.'});
+ if(action==='storehelp'&&i.isButton())return reply(i,{content:'**Como funciona**\nEscolha o bot na vitrine e confira o preço. Seu pedido abre um tópico privado na vitrine. No carrinho, use Finalizar compra e gere o QR Code Pix no carrinho. Depois da confirmação, informe o servidor de destino para receber a autorização. Você pode comprar Frio Tickets e Frio Security para o mesmo servidor (uma licença por aplicação). No canal da área de clientes, use Gerenciar meu bot ou Meus pedidos. As respostas são privadas.'});
 
  if((i.isButton()||i.isStringSelectMenu())&&['customer','server','cleanup'].includes(action)){const fields={customer:['customerform','Buscar cliente','Discord ID'],server:['serverform','Buscar servidor','Guild ID'],cleanup:['cleanupform','Limpar avisos antigos','Discord ID do cliente']};const a=fields[action];return i.showModal(modal('eco:'+a[0],a[1],'value',a[2]));}
  if(i.isButton()&&['guild','owner'].includes(action)){if(!uuid(id))return reply(i,{content:'Licença inválida.'});return i.showModal(modal(`eco:${action}form:${id}`,action==='guild'?'Transferir servidor':'Solicitar transferência de dono','value',action==='guild'?'ID ou convite do novo servidor':'ID do novo proprietário'));}
@@ -563,7 +582,10 @@ async function handler(i){if(i.isChatInputCommand()){const c=i.commandName;if(c=
  if(action==='devorderpick'||(action==='devorderform'&&i.isModalSubmit())){
   const o=await readOrder(action==='devorderform'?i.fields.getTextInputValue('value').trim():id);
   if(!o||o.deleted_at)return edit(i,'Pedido indisponível.');
-  return edit(i,{embeds:[emb('Excluir pedido',`Pedido \`${o.id}\` • ${label(o.product)} • ${money(o.price_cents)} • ${o.status}\nO pedido sairá das listas. A exclusão não cancela pagamentos nem revoga instalações.`)],
+  const events=await result(db.from('frio_audit').select('action,detail').eq('order_id',o.id)
+   .in('action',['CHECKOUT_SETUP_FAILED','PIX_CREATION_REJECTED','PIX_CREATION_UNCERTAIN','PIX_CLOSED','PIX_CREATED']).order('id',{ascending:false}).limit(1));
+  const diagnostic=formatPaymentDiagnostic(events[0]);
+  return edit(i,{embeds:[emb('Detalhes do pedido',`Pedido \`${o.id}\` • ${label(o.product)} • ${money(o.price_cents)} • ${o.status}\n\n**Último evento Pix**\n${diagnostic}\n\nA exclusão retira o pedido das listas e preserva a conciliação.`)],
    components:[row(b(`eco:devorderdelete:${o.id}`,'Confirmar exclusão',ButtonStyle.Danger),b('eco:orders','Voltar'))]});
  }
  if(action==='devorderdelete'&&i.isButton()&&uuid(id)){
@@ -576,7 +598,7 @@ async function handler(i){if(i.isChatInputCommand()){const c=i.commandName;if(c=
  }
  if(action==='cleanupform'){const uid=i.fields.getTextInputValue('value').trim();if(!snow(uid))return edit(i,'ID inválido.');const records=await result(db.from('frio_dm').select('*').eq('recipient_id',uid).eq('protected',false).is('deleted_at',null).limit(50));let ok=0;for(const r of records){try{const ch=await client.channels.fetch(r.channel_id);if(!ch?.isDMBased())continue;const m=await ch.messages.fetch(r.message_id);if(m.author.id!==client.user.id)continue;await m.delete();await result(db.from('frio_dm').update({deleted_at:now()}).eq('message_id',r.message_id));ok++;}catch{}}await audit(db,'DEV_DM_CLEANUP',{actor_id:i.user.id,owner_id:uid,detail:{deleted:ok,attempted:records.length}});return edit(i,`Avisos removidos: ${ok}/${records.length}. Recibos e backups de licença preservados.`);}
  if(['cartfinish','cartserver','cartback','cartcancel','cartpix','carttestapprove'].includes(action))return cartAction(i,action,id);
- if(action==='check'){const o=uuid(id)?await result(db.from('frio_orders').select('*').eq('id',id).maybeSingle()):null;if(!o||o.deleted_at||(!dev&&o.buyer_id!==i.user.id))return edit(i,'Sem acesso.');if(['checkout','pending'].includes(o.status)&&!isDemo(o)&&(o.checkout_url||pix.direct(o)||ordersPix.owns(o)||o.preference_id===hosted.generating)&&TOKEN&&prod){try{await searchOrderPayments(o);}catch(e){console.warn('[PIX_CHECK]',e.httpStatus||'query_failed');return edit(i,'Mercado Pago indisponível para consulta agora. Tente novamente em instantes.');}}const fresh=await result(db.from('frio_orders').select('*').eq('id',id).single());if(['paid','test_paid'].includes(fresh.status)&&!fresh.guild_id){const cart=await carts.lookup(fresh);if(inCart(i,fresh,cart))return finishCartReply(i,fresh,cart,await carts.sync(fresh,cart));return edit(i,i.user.id===fresh.buyer_id?orderView(fresh):cartView(fresh,cart));}if(fresh.status==='paid'){const paidCart=await carts.lookup(fresh);const synced=await carts.sync(fresh,paidCart);if(inCart(i,fresh,paidCart))return finishCartReply(i,fresh,paidCart,synced);const l=await result(db.from('frio_licenses').select('*').eq('order_id',id).is('deleted_at',null).maybeSingle());if(!l)return edit(i,'Pagamento aprovado. A instalação não está disponível.');if(!dev&&l.owner_id!==i.user.id)return edit(i,'Pagamento aprovado. A licença foi transferida para outra conta.');return edit(i,await generate(l));}const cart=await carts.lookup(fresh);if(fresh.status!=='test_paid'){const synced=await carts.sync(fresh,cart);return finishCartReply(i,fresh,cart,synced);}return edit(i,cartView(fresh,cart));}
+ if(action==='check'){const o=uuid(id)?await result(db.from('frio_orders').select('*').eq('id',id).maybeSingle()):null;if(!o||o.deleted_at||(!dev&&o.buyer_id!==i.user.id))return edit(i,'Sem acesso.');if(['checkout','pending'].includes(o.status)&&!isDemo(o)&&(o.checkout_url||pix.direct(o)||ordersPix.owns(o))&&TOKEN&&prod){try{await searchOrderPayments(o);}catch(e){console.warn('[PIX_CHECK]',e.httpStatus||'query_failed');return edit(i,'Mercado Pago indisponível para consulta agora. Tente novamente em instantes.');}}const fresh=await result(db.from('frio_orders').select('*').eq('id',id).single());if(['paid','test_paid'].includes(fresh.status)&&!fresh.guild_id){const cart=await carts.lookup(fresh);if(inCart(i,fresh,cart))return finishCartReply(i,fresh,cart,await carts.sync(fresh,cart));return edit(i,i.user.id===fresh.buyer_id?orderView(fresh):cartView(fresh,cart));}if(fresh.status==='paid'){const paidCart=await carts.lookup(fresh);const synced=await carts.sync(fresh,paidCart);if(inCart(i,fresh,paidCart))return finishCartReply(i,fresh,paidCart,synced);const l=await result(db.from('frio_licenses').select('*').eq('order_id',id).is('deleted_at',null).maybeSingle());if(!l)return edit(i,'Pagamento aprovado. A instalação não está disponível.');if(!dev&&l.owner_id!==i.user.id)return edit(i,'Pagamento aprovado. A licença foi transferida para outra conta.');return edit(i,await generate(l));}const cart=await carts.lookup(fresh);if(fresh.status!=='test_paid'){const synced=await carts.sync(fresh,cart);return finishCartReply(i,fresh,cart,synced);}return edit(i,cartView(fresh,cart));}
  const l=await license(id);if(!l||(!dev&&l.owner_id!==i.user.id&&action!=='accept'))return edit(i,'Sem acesso a esta licença.');if(action==='accept'){if(l.transfer_to!==i.user.id||Date.parse(l.transfer_until)<Date.now())return edit(i,'Transferência inválida/expirada.');if(l.state==='revoked')return edit(i,'Licença revogada.');const fresh=await change(i,l,{owner_id:i.user.id,state:'pending',transfer_to:null,transfer_until:null},'OWNER_TRANSFERRED');await dm(i.user.id,await generate(fresh),'license_backup');return edit(i,await manage(fresh));}
  if(action==='license')return edit(i,await manage(l));if(action==='history'){const logs=await result(db.from('frio_audit').select('*').eq('license_id',l.id).order('created_at',{ascending:false}).limit(500));await auditFor('LICENSE_HISTORY_VIEW',i.user.id,l);return edit(i,{files:[report(logs,'Frio • Histórico da licença')]});}if(action==='backup'){await dm(l.owner_id,await generate(l),'license_backup');return edit(i,'Envio solicitado. Consulte sua DM; se estiver fechada, use o painel.');}
  if(l.state==='revoked'||Date.parse(l.expires_at)<=Date.now())return edit(i,'Licença revogada ou expirada.');if(action==='pause')return edit(i,await manage(await change(i,l,{state:'paused'},'LICENSE_PAUSED')));if(action==='resume')return edit(i,await manage(await change(i,l,{state:'pending'},'LICENSE_RESUME_REQUEST')));if(action==='reload')return edit(i,await manage(await change(i,l,{},'LICENSE_RELOAD')));

@@ -36,4 +36,13 @@ function providerDiagnostic(data){
  const hints=FIELD_PATTERNS.filter(([,r])=>texts.some(t=>r.test(t))).map(([name])=>name);
  return {provider_code:safeCode(data.error),provider_causes:[...new Set(causes.map(c=>safeCode(c?.code)).filter(Boolean))],field_hints:hints,body_format:'object',...(details.length?{status_details:details}:{})};
 }
-module.exports={providerDiagnostic};
+function formatPaymentDiagnostic(event){
+ if(!event)return 'Nenhum diagnóstico de emissão foi registrado para este pedido.';
+ const detail=event.detail||{};
+ const terms=[detail.reason,detail.provider_code,...(Array.isArray(detail.provider_causes)?detail.provider_causes:[]),...(Array.isArray(detail.status_details)?detail.status_details:[])]
+  .map(safeCode).filter(Boolean);
+ const http=Number.isInteger(detail.http_status)&&detail.http_status>=400&&detail.http_status<=599?`HTTP ${detail.http_status}`:null;
+ const code=[...new Set([http,...terms].filter(Boolean))].slice(0,8);
+ return [safeCode(event.action),...code].filter(Boolean).join(' • ')||'Evento de pagamento registrado sem código de erro.';
+}
+module.exports={providerDiagnostic,formatPaymentDiagnostic};
