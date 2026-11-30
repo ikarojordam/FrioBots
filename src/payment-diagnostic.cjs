@@ -29,9 +29,11 @@ function safeCode(v){
 function providerDiagnostic(data){
  const object=data!==null&&typeof data==='object'&&!Array.isArray(data);
  if(!object)return {provider_code:null,provider_causes:[],field_hints:[],body_format:'non_object'};
- const causes=[...(Array.isArray(data.cause)?data.cause:[]),...(Array.isArray(data.errors)?data.errors:[])].slice(0,12);
- const texts=[data.message,...causes.flatMap(c=>[c?.description,c?.message,c?.field,c?.code,c?.details?.message])].filter(v=>typeof v==='string').map(v=>v.slice(0,2000));
+ const nodes=[data,data.order,...(Array.isArray(data.transactions?.payments)?data.transactions.payments.slice(0,4):[])].filter(x=>x&&typeof x==='object');
+ const causes=nodes.flatMap(n=>[...(Array.isArray(n.cause)?n.cause:[]),...(Array.isArray(n.errors)?n.errors:[])]).slice(0,12);
+ const details=[...new Set([...nodes.map(n=>safeCode(n.status_detail)),...causes.map(c=>safeCode(c?.status_detail)),...causes.map(c=>safeCode(c?.details?.status_detail))].filter(Boolean))];
+ const texts=[data.message,...causes.flatMap(c=>[c?.description,c?.message,c?.field,c?.code,c?.details?.message,typeof c?.details==='string'?c.details:null])].filter(v=>typeof v==='string').map(v=>v.slice(0,2000));
  const hints=FIELD_PATTERNS.filter(([,r])=>texts.some(t=>r.test(t))).map(([name])=>name);
- return {provider_code:safeCode(data.error),provider_causes:[...new Set(causes.map(c=>safeCode(c?.code)).filter(Boolean))],field_hints:hints,body_format:'object'};
+ return {provider_code:safeCode(data.error),provider_causes:[...new Set(causes.map(c=>safeCode(c?.code)).filter(Boolean))],field_hints:hints,body_format:'object',...(details.length?{status_details:details}:{})};
 }
 module.exports={providerDiagnostic};

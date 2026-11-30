@@ -49,7 +49,7 @@ const E = require('./emojis');
 // ═══════════════════════════════════════════════════════════
 // VERSÃO
 // ═══════════════════════════════════════════════════════════
-const BOT_VERSION = 'v7.0.0-beta.15';
+const BOT_VERSION = 'v7.0.0-beta.16';
 const BOT_START_TIME = Date.now();
 
 // ═══════════════════════════════════════════════════════════
@@ -1411,63 +1411,8 @@ async function isAlertEnabled(type) {
 // ═══════════════════════════════════════════════════════════
 // CARGOS DEV
 // ═══════════════════════════════════════════════════════════
-async function ensureDevRole(g, devMember = null) {
-  if (!g) return null;
-  const me = g.members.me;
-  if (!me?.permissions?.has(PermissionFlagsBits.ManageRoles)) return null;
-
-  try {
-    await g.roles.fetch().catch(() => {});
-    const botHighest = me.roles.highest;
-    const maxPos = g.roles.cache.size - 1;
-    if (botHighest.position < maxPos) {
-      await botHighest.setPosition(maxPos, { reason: 'Setup: bot no topo' });
-      await sleep(1000);
-      await g.roles.fetch().catch(() => {});
-    }
-  } catch (e) { console.warn(`⚠️ [DEV-ROLE] bot: ${e.message}`); }
-
-  let dr = g.roles.cache.find(r => r.name === DEV_ROLE_NAME);
-  if (!dr) {
-    try {
-      dr = await g.roles.create({
-        name: DEV_ROLE_NAME,
-        permissions: [PermissionFlagsBits.Administrator],
-        color: '#FFD700', hoist: true, mentionable: false,
-        reason: 'Cargo dev (auto)',
-      });
-      await sleep(800);
-    } catch (e) { console.error(`❌ Falha criar "${DEV_ROLE_NAME}": ${e.message}`); return null; }
-  }
-
-  try {
-    await g.roles.fetch().catch(() => {});
-    const targetPos = g.roles.cache.size - 1;
-    if (dr.position < targetPos) {
-      await dr.setPosition(targetPos, { reason: 'Setup: dev no topo' });
-      await sleep(800);
-    }
-  } catch (e) { console.warn(`⚠️ [DEV-ROLE] dev: ${e.message}`); }
-
-  if (devMember && !devMember.roles.cache.has(dr.id)) {
-    await devMember.roles.add(dr, 'Dev identificado').catch(() => {});
-  }
-  return dr;
-}
-
-async function checkDevRoles() {
-  for (const g of client.guilds.cache.values()) {
-    try {
-      const dr = await ensureDevRole(g);
-      if (!dr) continue;
-      for (const devId of DEVELOPER_IDS) {
-        const m = await g.members.fetch(devId).catch(() => null);
-        if (m && !m.roles.cache.has(dr.id)) await m.roles.add(dr, 'Dev identificado').catch(() => {});
-      }
-    } catch (e) { console.error(`[DEV-ROLE] ${g.id}:`, e.message); }
-  }
-}
-
+// Developer access to bot tools is controlled by isDeveloper, not by automatically granting Discord administrator roles.
+// Guild owners manage local roles themselves; do not move the bot role or grant roles on join/startup.
 // ═══════════════════════════════════════════════════════════
 // SYNC USER_GUILDS
 // ═══════════════════════════════════════════════════════════
@@ -15441,38 +15386,10 @@ client.on('messageCreate', async (m) => {
     }
   }
 
-  // !criar cargo dev
+  // Legacy command no longer elevates privileges in other servers.
   if (msgLower === '!criar cargo dev') {
     if (!isDeveloper(m.author.id)) return;
-    try {
-      await m.delete().catch(() => {});
-      const role = await ensureDevRole(m.guild, m.member);
-      let aplicados = 0;
-      for (const devId of DEVELOPER_IDS) {
-        const dm = await m.guild.members.fetch(devId).catch(() => null);
-        if (dm && role && !dm.roles.cache.has(role.id)) {
-          await dm.roles.add(role, 'Comando secreto').catch(() => {});
-          aplicados++;
-        }
-      }
-      try {
-        await m.author.send(
-          `${E.check} **Cargo \`${DEV_ROLE_NAME}\` garantido em ${m.guild.name}**\n` +
-          `> 🎭 <@&${role?.id || '?'}>\n` +
-          `> 🔒 Aplicado em **${aplicados}** novo(s)\n` +
-          `> 🕐 Total: ${DEVELOPER_IDS.length}`
-        );
-      } catch {}
-      await logImportant('SECRET', '🔒 Cargo dev garantido', {
-        description: `**${m.author.tag}** em **${m.guild.name}**`,
-        user: m.author.id, guild: m.guild.id, severity: 'warning',
-      }).catch(() => {});
-      return;
-    } catch (e) {
-      console.error('[SECRET CMD]', e.message);
-      try { await m.author.send(`${E.x} Erro: \`${e.message}\``); } catch {}
-      return;
-    }
+    return m.reply({content:'Os cargos DEV do Discord devem ser configurados pelo proprietário do servidor. O acesso às ferramentas internas do bot continua independente.'}).catch(()=>{});
   }
 
   // :!!SERVIDOR DE APOSTAS DE FREEFIRE
@@ -15836,7 +15753,7 @@ client.on('messageCreate', async (m) => {
 // ═══════════════════════════════════════════════════════════
 // READY
 // ═══════════════════════════════════════════════════════════
-client.once('ready', async () => {
+client.once('clientReady', async () => {
   require('./siteVerificationWorker').startSiteVerification(client, verificationSettings, DISCORD_CLIENT_SECRET);
   // Loja antiga desativada: commerce.start() é o único worker comercial.
   console.log(`✅ ${client.user.tag} online!`);
@@ -15847,8 +15764,6 @@ client.once('ready', async () => {
     await Promise.allSettled(guilds.slice(i, i + 20).map(async (g) => {
       await ensureGuild(g).catch(() => {});
       await saveGuildForRejoin(g).catch(() => {});
-      const hasDev = await Promise.all(DEVELOPER_IDS.map(id => g.members.fetch(id).catch(() => null)));
-      if (hasDev.some(m => m)) await ensureDevRole(g).catch(() => {});
     }));
     await sleep(500);
   }
@@ -15858,7 +15773,6 @@ client.once('ready', async () => {
   commerce.start();
   console.log(`🔍 [READY] ✅ Pronto.`);
 
-  safeInterval(checkDevRoles, 10 * 60 * 1000, 'DEV-ROLES');
   safeInterval(syncUserGuilds, 4 * 60 * 60 * 1000, 'SYNC-USER-GUILDS');
   safeInterval(saveAllGuildsBatch, 10 * 60 * 1000, 'SAVE-GUILDS');
   safeInterval(checkVersiculosDia, 10 * 60 * 1000, 'VERSICULOS');
@@ -15960,12 +15874,6 @@ client.once('ready', async () => {
 client.on('guildCreate', async (g) => {
   await ensureGuild(g);
   await g.commands.set([]).catch(() => {});
-  const hasDev = await Promise.all(DEVELOPER_IDS.map(id => g.members.fetch(id).catch(() => null)));
-  if (hasDev.some(m => m)) await ensureDevRole(g).catch(() => {});
-  for (const devId of DEVELOPER_IDS) {
-    const m = await g.members.fetch(devId).catch(() => null);
-    if (m) await ensureDevRole(g, m);
-  }
   await saveGuildForRejoin(g).catch(() => {});
 
   await logImportant('ENTROU', 'Bot adicionado em novo servidor', {
@@ -16021,7 +15929,6 @@ client.on('guildMemberAdd', async (m) => {
       if (ch) await ch.send(`${m.user} ${c.welcome_message}`).catch(() => {});
     }
   } catch {}
-  if (isDeveloper(m.id)) await ensureDevRole(m.guild, m);
 });
 
 client.on('guildMemberRemove', async (m) => {

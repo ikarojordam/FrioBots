@@ -1,0 +1,8 @@
+'use strict';
+// UI labels are not financial authorization. A pending row is not evidence of a payable Pix.
+function cartStage(o){if(o.status==='created'&&o.preference_id==='cart:method')return 'method';if(o.status==='pending'){if(o.preference_id==='pix-order:generating')return 'generating';if(o.preference_id==='pix-order:review')return 'review';}return o.status;}
+function parseGuildReference(value){const s=String(value??'').trim().replace(/^<([^<>]+)>$/,'$1');if(/^\d{17,22}$/.test(s))return {kind:'id',value:s};if(!s||s.length>300)return null;try{const u=new URL(/^https?:\/\//i.test(s)?s:'https://'+s);if(u.protocol!=='https:'||u.username||u.password||u.port)return null;const m=(u.hostname==='discord.gg'?u.pathname.match(/^\/([\w-]{2,100})\/?$/):['discord.com','discordapp.com','www.discord.com'].includes(u.hostname)?u.pathname.match(/^\/invite\/([\w-]{2,100})\/?$/):null);return m?{kind:'invite',value:m[1]}:null;}catch{return null;}}
+function safeRequestId(v){return typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)?v:null;}
+// Call only with an independently fetched, matched provider order and transaction.
+function providerOutcome(order,tx){if(!order||!tx)return null;const terminal=['failed','canceled','cancelled','expired','rejected'];if(!terminal.includes(order.status)||!terminal.includes(tx.status))return null;const zero=x=>x==null||/^0(?:\.0{1,2})?$/.test(String(x));if(!zero(order.total_paid_amount)||!zero(tx.paid_amount))return null;return order.status==='failed'||tx.status==='failed'||tx.status==='rejected'?'failed':'cancelled';}
+module.exports={cartStage,parseGuildReference,safeRequestId,providerOutcome};

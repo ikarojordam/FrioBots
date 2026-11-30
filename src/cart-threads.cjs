@@ -22,6 +22,7 @@ function createCartThreads({client,ChannelType,PermissionFlagsBits,render,load,r
  }catch(e){if(thread)await thread.setArchived(true).catch(()=>{});await fail(order,e);return null;}}
  async function open(order,parent,me,storeGuildId){if(pending.has(order.id))return pending.get(order.id);const task=openInner(order,parent,me,storeGuildId);pending.set(order.id,task);try{return await task;}finally{pending.delete(order.id);}}
  async function close(order,existing){try{const cart=existing||await lookup(order);const thread=await fetchThread(cart);if(!thread)return false;if(!thread.archived)await thread.setArchived(true);return true;}catch(e){await fail(order,e);return false;}}
- return {canCreate,lookup,open,sync,close};
+ async function remove(order,existing){if(!['cancelled','failed'].includes(order.status))return false;try{const cart=existing||await lookup(order);if(!cart)return false;const thread=await fetchThread(cart);if(!thread)return false;await thread.delete('Carrinho encerrado; auditoria preservada');return true;}catch(e){if(e?.code===10003)return true;await fail(order,e);return false;}}
+ return {canCreate,lookup,open,sync,close,remove};
 }
 module.exports={createCartThreads};
