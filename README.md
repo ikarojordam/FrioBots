@@ -1,5 +1,14 @@
 # Frio Manager 7.0.0-beta.6 — Vitrine, pagamentos e área de clientes
 
+## Atualização do sistema de cobrança e Pix
+
+- No Supabase compartilhado, execute `payment-reversal-migration.sql` depois de `ecosystem.sql` e das migrações já usadas pelo bot. A função nova atualiza o pedido, revoga a licença e registra a auditoria na mesma transação.
+- Para conferir o carrinho, use `MP_MODE=test`. O QR da demonstração não é pagável e a simulação não concede licença. Em produção, o responsável pela conta deve homologar o fluxo com o Mercado Pago e configurar `FRIO_MP_ACCESS_TOKEN` como segredo da hospedagem. Em `/loja_config`, abra Mercado Pago e use **Conectar automaticamente** para identificar a conta recebedora. A consulta periódica funciona sem webhook.
+- Novas cobranças usam a Orders API. O carrinho privado usa o QR e o código retornados pela própria order, após validar os dados do pedido e os sinais de produção. A aprovação exige valor integral creditado. Quando a order não informa o ambiente e não traz um ticket de produção válido, o bot tenta validar o recibo legado se houver uma referência numérica. Os pedidos antigos de Pix e Checkout Pro continuam consultáveis.
+- Se a resposta de emissão for incerta, use **Consultar pedido**. O bot busca a cobrança pelo UUID original, sem emitir outra automaticamente. Se a cobrança continuar em análise, consulte os logs `[PIX_CREATE]` e `[PIX_ORDER_REVIEW]` e confira a ordem no painel do Mercado Pago antes de encerrar o caso manualmente.
+
+## Instalação e contexto do projeto
+
 - Este projeto parte do Manager 6.9.7 original. Mantém o banco operacional e o fluxo de verificação; não apague `verifications` ou `verification_panels`.
 - Música removida; conexão silenciosa em call preservada. O painel `/dev` antigo agora possui o botão Ecossistema; `/loja_config` é a rota comercial; compras e gerenciamento são feitos pelos painéis. `/info ajuda` permanece legado.
 - Execute `ecosystem.sql` uma vez no Supabase compartilhado. Se o banco comercial for separado, configure ambas as variáveis FRIO_SHARED_* nos três bots. Caso contrário, use as credenciais originais.
