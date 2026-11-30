@@ -1,6 +1,6 @@
 'use strict';
 // No public fallback. Private carts contain only purchase information, not credentials.
-function createCartThreads({client,ChannelType,PermissionFlagsBits,render,load,record,failure}) {
+function createCartThreads({client,ChannelType,PermissionFlagsBits,render,load,record,failure,onOpen}) {
  const pending=new Map();
  const required=['ViewChannel','SendMessages','CreatePrivateThreads','SendMessagesInThreads','ReadMessageHistory','AttachFiles'];
  function canCreate(parent,me){return Boolean(parent&&me&&parent.type===ChannelType.GuildText&&parent.threads&&required.every(key=>parent.permissionsFor(me)?.has(PermissionFlagsBits[key])));}
@@ -17,6 +17,7 @@ function createCartThreads({client,ChannelType,PermissionFlagsBits,render,load,r
   const message=await thread.send({...await render(order),allowedMentions:{parse:[]}});
   const cart={thread_id:thread.id,parent_id:parent.id,store_guild_id:parent.guildId,message_id:message.id};
   await record(order,cart);
+  if(onOpen)try{await onOpen(order,thread);}catch(e){console.warn('[CART_ADMIN_MENTION]',e.code||'failed');}
   return cart;
  }catch(e){if(thread)await thread.setArchived(true).catch(()=>{});await fail(order,e);return null;}}
  async function open(order,parent,me,storeGuildId){if(pending.has(order.id))return pending.get(order.id);const task=openInner(order,parent,me,storeGuildId);pending.set(order.id,task);try{return await task;}finally{pending.delete(order.id);}}
