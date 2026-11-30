@@ -1,11 +1,13 @@
 # Frio Manager 7.0.0-beta.6 — Vitrine, pagamentos e área de clientes
 
-## Atualização do sistema de cobrança e Pix
+## Checkout Pix e servidor após pagamento
 
-- No Supabase compartilhado, execute `payment-reversal-migration.sql` depois de `ecosystem.sql` e das migrações já usadas pelo bot. A função nova atualiza o pedido, revoga a licença e registra a auditoria na mesma transação.
-- Para conferir o carrinho, use `MP_MODE=test`. O QR da demonstração não é pagável e a simulação não concede licença. Em produção, o responsável pela conta deve homologar o fluxo com o Mercado Pago e configurar `FRIO_MP_ACCESS_TOKEN` como segredo da hospedagem. Em `/loja_config`, abra Mercado Pago e use **Conectar automaticamente** para identificar a conta recebedora. A consulta periódica funciona sem webhook.
-- Novas cobranças usam a Orders API. O carrinho privado usa o QR e o código retornados pela própria order, após validar os dados do pedido e os sinais de produção. A aprovação exige valor integral creditado. Quando a order não informa o ambiente e não traz um ticket de produção válido, o bot tenta validar o recibo legado se houver uma referência numérica. Os pedidos antigos de Pix e Checkout Pro continuam consultáveis.
-- Se a resposta de emissão for incerta, use **Consultar pedido**. O bot busca a cobrança pelo UUID original, sem emitir outra automaticamente. Se a cobrança continuar em análise, consulte os logs `[PIX_CREATE]` e `[PIX_ORDER_REVIEW]` e confira a ordem no painel do Mercado Pago antes de encerrar o caso manualmente.
+- No Supabase comercial, aplique as migrações anteriores e depois `payment-reversal-migration.sql` e `post-payment-migration.sql`, nessa ordem. As duas estão incluídas no pacote. Se a primeira já foi aplicada, execute apenas a segunda.
+- Em produção, o botão **Pagar com Pix** abre o Checkout Pro do Mercado Pago. O Discord não pede e-mail. O Mercado Pago controla os dados necessários para concluir a compra no checkout. Configure `FRIO_MP_ACCESS_TOKEN` como segredo na hospedagem e conecte a conta por **/loja_config → Mercado Pago**. [Referência do Checkout Pro](https://www.mercadopago.com.br/developers/pt/reference/online-payments/checkout-pro-preferences/overview)
+- Depois que o provedor aprova o pagamento, **Informar servidor** aparece no carrinho, na DM e em **Meus pedidos**. O comprador informa o ID ou um convite do destino. A licença passa a valer quando o servidor é vinculado. Pedidos antigos já vinculados continuam disponíveis.
+- Use `MP_MODE=test` para simular a aprovação e o vínculo de servidor. A demonstração não gera cobrança nem licença. Se a emissão de produção ficar em análise, use **Consultar pedido** para recuperar o checkout pelo pedido original.
+- Em **DEV → Ecossistema → Vendas**, selecione ou busque um pedido pelo ID e confirme a exclusão. O pedido sai das listas e fica registrado para auditoria e conciliação. Pedidos com cobrança aberta ou pagamento sem destino aguardam resolução antes de poderem ser excluídos.
+- Em **DEV → Ecossistema → Instalações**, busque pelo ID do servidor e selecione **Excluir instalação** na aplicação desejada. A confirmação revoga a licença dessa instalação e remove a entrada dos painéis.
 
 ## Instalação e contexto do projeto
 
