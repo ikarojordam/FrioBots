@@ -1,4 +1,7 @@
 'use strict';
+const {safeRequestId}=require('./cart-state.cjs');
+const {isOrderId}=require('./orders-pix.cjs');
+
 // Do not log raw provider messages: they can echo personal data or credentials.
 // Only documented-looking short codes and fixed field labels are emitted.
 const FIELD_PATTERNS = [
@@ -26,23 +29,46 @@ function safeCode(v){
  if(/^[a-z][a-z_]{0,47}$/i.test(v)&&!/^app_usr/i.test(v))return v;
  return null;
 }
+// Visit only documented diagnostic containers. Payer fields and raw response
+// bodies stay out of persisted diagnostics.
+function diagnosticNodes(root){
+ const nodes=[];
+ function visit(value,depth){
+  if(value===null||typeof value!=='object'||depth>10||nodes.length>=48)return;
+  if(Array.isArray(value)){
+   for(const entry of value.slice(0,12))visit(entry,depth+1);
+   return;
+  }
+  nodes.push(value);
+  for(const child of [value.error,value.errors,value.cause,value.details,value.data,value.order,value.transactions,value.payments]){
+   visit(child,depth+1);
+  }
+ }
+ visit(root,0);
+ return nodes;
+}
 function providerDiagnostic(data){
  const object=data!==null&&typeof data==='object'&&!Array.isArray(data);
  if(!object)return {provider_code:null,provider_causes:[],field_hints:[],body_format:'non_object'};
- const nodes=[data,data.order,...(Array.isArray(data.transactions?.payments)?data.transactions.payments.slice(0,4):[])].filter(x=>x&&typeof x==='object');
- const causes=nodes.flatMap(n=>[...(Array.isArray(n.cause)?n.cause:[]),...(Array.isArray(n.errors)?n.errors:[])]).slice(0,12);
- const details=[...new Set([...nodes.map(n=>safeCode(n.status_detail)),...causes.map(c=>safeCode(c?.status_detail)),...causes.map(c=>safeCode(c?.details?.status_detail))].filter(Boolean))];
- const texts=[data.message,...causes.flatMap(c=>[c?.description,c?.message,c?.field,c?.code,c?.details?.message,typeof c?.details==='string'?c.details:null])].filter(v=>typeof v==='string').map(v=>v.slice(0,2000));
+ const nodes=diagnosticNodes(data);
+ const providerCode=safeCode(data.error)||safeCode(data.code)||safeCode(data.error?.code);
+ const codes=[...new Set(nodes.flatMap(n=>[safeCode(n.code),safeCode(n.error)]).filter(code=>code&&code!==providerCode))].slice(0,12);
+ const details=[...new Set(nodes.map(n=>safeCode(n.status_detail)).filter(Boolean))].slice(0,12);
+ const texts=nodes.flatMap(n=>[n.message,n.description,n.field,n.code,n.details]).filter(v=>typeof v==='string').map(v=>v.slice(0,2000));
  const hints=FIELD_PATTERNS.filter(([,r])=>texts.some(t=>r.test(t))).map(([name])=>name);
- return {provider_code:safeCode(data.error),provider_causes:[...new Set(causes.map(c=>safeCode(c?.code)).filter(Boolean))],field_hints:hints,body_format:'object',...(details.length?{status_details:details}:{})};
+ return {provider_code:providerCode,provider_causes:codes,field_hints:hints,body_format:'object',...(details.length?{status_details:details}:{})};
 }
 function formatPaymentDiagnostic(event){
  if(!event)return 'Nenhum diagnóstico de emissão foi registrado para este pedido.';
  const detail=event.detail||{};
- const terms=[detail.reason,detail.provider_code,...(Array.isArray(detail.provider_causes)?detail.provider_causes:[]),...(Array.isArray(detail.status_details)?detail.status_details:[])]
+ const terms=[detail.reason,detail.status,detail.provider_code,...(Array.isArray(detail.provider_causes)?detail.provider_causes:[]),...(Array.isArray(detail.status_details)?detail.status_details:[])]
   .map(safeCode).filter(Boolean);
  const http=Number.isInteger(detail.http_status)&&detail.http_status>=400&&detail.http_status<=599?`HTTP ${detail.http_status}`:null;
  const code=[...new Set([http,...terms].filter(Boolean))].slice(0,8);
- return [safeCode(event.action),...code].filter(Boolean).join(' • ')||'Evento de pagamento registrado sem código de erro.';
+ const hints=Array.isArray(detail.field_hints)?FIELD_PATTERNS.map(([name])=>name).filter(name=>detail.field_hints.includes(name)):[];
+ const requestId=safeRequestId(detail.request_id);
+ const orderId=isOrderId(detail.provider_order_id)?detail.provider_order_id:null;
+ const references=[orderId&&`Ordem Mercado Pago \`${orderId}\``,requestId&&`ID da solicitação \`${requestId}\``];
+ return [safeCode(event.action),...code,...hints,...references].filter(Boolean).join(' • ')||'Evento de pagamento registrado sem código de erro.';
 }
 module.exports={providerDiagnostic,formatPaymentDiagnostic};

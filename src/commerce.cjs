@@ -176,9 +176,30 @@ app.get('/health/commerce',(_q,res)=>res.json({ok:client.isReady(),product:'mana
 // Reconciliation works without public URL/webhook. Bounded rotating pages avoid starving older orders.
 const POLL_INTERVAL=60000, POLL_BATCH=12;
 let polling=false,pendingOffset=0,paidOffset=0;
+const processingPix=new Map();
+async function processOrdersPix(o,externalId){
+ const path='/v1/orders/'+externalId;
+ const inflight=processingPix.get(externalId);
+ if(inflight)return inflight;
+ const request=(async()=>{
+  try{
+   await mp(path+'/process',{method:'POST',headers:{'X-Idempotency-Key':ordersPix.processingKey(externalId)}});
+  }catch(error){
+   const detail={provider_order_id:externalId,http_status:error.httpStatus||null,request_id:error.requestId||null,
+    reason:'pix_process_not_confirmed',...error.providerDiagnostic};
+   console.warn('[PIX_PROCESS]',JSON.stringify({order_id:o.id,...detail}));
+   await auditFor('PIX_PROCESS_UNCONFIRMED',null,o,detail);
+  }
+  // Read the same order after /process, including when its response times out.
+  return mp(path);
+ })();
+ processingPix.set(externalId,request);
+ try{return await request;}finally{processingPix.delete(externalId);}
+}
 async function reconcileOrdersPix(o,provider=null){
  if(!prod||!ordersPix.owns(o))return;
  let externalId=ordersPix.orderId(o);
+ let refreshCart=false;
  if(!externalId){
   if(!['pending','checkout'].includes(o.status))return;
   if(!provider){
@@ -197,11 +218,17 @@ async function reconcileOrdersPix(o,provider=null){
   o=recovered;
   externalId=provider.id;
   await auditFor('PIX_RECOVERED',null,o,{provider_order_id:externalId});
-  await carts.sync(o);
+  refreshCart=true;
  }
  provider??=await mp('/v1/orders/'+externalId);
- const tx=ordersPix.verified(provider,o);
+ let tx=ordersPix.verified(provider,o);
  if(!tx){await auditFor('PAYMENT_MISMATCH',null,o,{provider_order_id:externalId});return;}
+ if(['pending','checkout'].includes(o.status)&&ordersPix.readyToProcess(provider,tx)){
+  provider=await processOrdersPix(o,externalId);
+  tx=ordersPix.verified(provider,o);
+  if(!tx){await auditFor('PAYMENT_MISMATCH',null,o,{provider_order_id:externalId});return;}
+  refreshCart=true;
+ }
  const legacyId=ordersPix.numericPaymentId(tx);
  if(o.status==='paid'){
   const linked=o.payment_id===tx.id||o.payment_id===legacyId;
@@ -228,6 +255,7 @@ async function reconcileOrdersPix(o,provider=null){
   else if(legacyId)await confirmPayment(legacyId,externalId,tx.id);
   else console.warn('[PIX_ORDER_REVIEW]',JSON.stringify({order_id:o.id,reason:'live_environment_unverified'}));
  }
+ if(refreshCart)await carts.sync(o);
 }
 async function searchOrderPayments(o){
  if(ordersPix.owns(o)){await reconcileOrdersPix(o);return;}
@@ -380,9 +408,12 @@ async function cartAction(i,action,id){
     try{
      provider=await mp('/v1/orders',{method:'POST',headers:{'X-Idempotency-Key':generating.id},body:JSON.stringify(body)});
     }catch(e){
-     const diagnostic={http_status:e.httpStatus||null,reason:e.httpStatus?'provider_error':'request_not_confirmed',...e.providerDiagnostic};
-     const providerId=e.providerBody?.id||e.providerBody?.order?.id;
-     const rejected=[400,401,403,404,422].includes(e.httpStatus)&&!ordersPix.isOrderId(providerId);
+     const providerId=ordersPix.errorOrderId(e.providerBody);
+     const rejected=[400,401,403,404,422].includes(e.httpStatus)&&!providerId;
+     const diagnostic={
+      http_status:e.httpStatus||null,reason:e.httpStatus?'provider_error':'request_not_confirmed',
+      provider_order_id:providerId,request_id:e.requestId||null,...e.providerDiagnostic,
+     };
      const changed=await cartPatch(generating,rejected?{status:'failed'}:{preference_id:ordersPix.reviewMarker});
      console.warn('[PIX_CREATE]',JSON.stringify({order_id:id,...diagnostic}));
      await auditFor(rejected?'PIX_CREATION_REJECTED':'PIX_CREATION_UNCERTAIN',i.user.id,changed||generating,diagnostic);
@@ -390,22 +421,40 @@ async function cartAction(i,action,id){
       await carts.sync(changed,cart);
       return edit(i,'O Mercado Pago recusou a emissão (HTTP '+e.httpStatus+'). O DEV pode consultar o motivo em Vendas.');
      }
-     if(ordersPix.isOrderId(providerId)){
+     const attempt=changed||await readOrder(id);
+     if(attempt&&['pending','checkout'].includes(attempt.status)&&(providerId||e.httpStatus===402)){
       try{
-       const found=await mp('/v1/orders/'+providerId);
-       if(found.id===providerId)await reconcileOrdersPix(changed||generating,found);
+       if(providerId){
+        const found=await mp('/v1/orders/'+providerId);
+        if(found.id===providerId)await reconcileOrdersPix(attempt,found);
+       }else{
+        await reconcileOrdersPix(attempt);
+       }
       }catch(error){console.warn('[PIX_ORDER_REVIEW]',error.httpStatus||'verification_pending');}
      }
      fresh=await readOrder(id);
-     if(fresh)await carts.sync(fresh,cart);
-     return edit(i,'A emissão ficou em análise. Use Consultar pedido no carrinho.');
+     if(!fresh||fresh.deleted_at)return edit(i,'Pedido indisponível. Consulte Meus pedidos.');
+     const synced=await carts.sync(fresh,cart);
+     if(fresh.status==='failed')return edit(i,'O Mercado Pago encerrou esta tentativa de Pix sem emitir a cobrança. O DEV pode consultar o motivo em Vendas.');
+     if(fresh.status==='cancelled')return edit(i,'O Mercado Pago confirmou o cancelamento desta tentativa de Pix.');
+     if(['paid','refunded','charged_back'].includes(fresh.status)||ordersPix.orderId(fresh))return finishCartReply(i,fresh,cart,synced);
+     if(!synced)return edit(i,'A emissão ainda está em análise. Acompanhe o pedido em Meus pedidos.');
+     return edit(i,'A emissão ainda está em análise. Use Consultar pedido no carrinho.');
     }
     if(!ordersPix.transaction(provider,generating)){
      fresh=await cartPatch(generating,{preference_id:ordersPix.reviewMarker})||await readOrder(id);
      await auditFor('PIX_CREATION_UNCERTAIN',i.user.id,fresh||generating,{reason:'unexpected_response'});
     }else{
      fresh=await cartPatch(generating,{preference_id:'pix-order:'+provider.id})||await readOrder(id);
-     if(fresh)await auditFor('PIX_CREATED',i.user.id,fresh,{provider_order_id:provider.id});
+     if(fresh){
+      await auditFor('PIX_CREATED',i.user.id,fresh,{provider_order_id:provider.id});
+      if(provider.processing_mode==='manual'||providerOutcome(provider,provider.transactions.payments[0])||provider.status==='processed'){
+       try{
+        await reconcileOrdersPix(fresh);
+        fresh=await readOrder(id);
+       }catch(error){console.warn('[PIX_ORDER_REVIEW]',error.httpStatus||'verification_pending');}
+      }
+     }
     }
    }
   }
@@ -546,7 +595,21 @@ async function handler(i){if(i.isChatInputCommand()){const c=i.commandName;if(c=
  await defer(i);
  if(action==='paycfg')return edit(i,await paymentPanel());
  if(action==='payoff'){await result(db.from('frio_payment_config').update({enabled:false,updated_at:now()}).eq('id',1));await audit(db,'PAYMENT_DISABLED',{actor_id:i.user.id});return edit(i,await paymentPanel());}
- if(action==='paytest'){const me=await mp('/users/me');const cfg=await payConfig();return edit(i,{embeds:[emb('Mercado Pago | Conexão autenticada',`**Conta identificada:** \`${String(me.id)}\`\n${cfg?.collector_id?(String(me.id)===cfg.collector_id?'Conta corresponde à configuração.':'Conta diferente da configuração; reconecte antes de comprar.'):'Use Conectar automaticamente para ativar.'}\n**Diagnóstico:** ${paymentStatus(paymentEnv,cfg)}\nA autenticação não comprova que uma cobrança real foi homologada.`)],components:[row(b('eco:payconnect','Conectar automaticamente',ButtonStyle.Success)),back()]});}
+ if(action==='paytest'){
+  const [me,cfg,methods]=await Promise.all([
+   mp('/users/me'),payConfig(),mp('/v1/payment_methods').catch(()=>null),
+  ]);
+  let pixStatus='Consulta indisponível.';
+  if(Array.isArray(methods)){
+   const method=methods.find(item=>item?.id==='pix'&&item.payment_type_id==='bank_transfer');
+   if(!method)pixStatus='Não listado para esta conta.';
+   else if(method.status==='active')pixStatus='Listado como ativo.';
+   else if(['deactive','temporally_deactive'].includes(method.status))pixStatus='Listado como inativo.';
+   else pixStatus='Listado com situação indefinida.';
+  }
+  const collector=cfg?.collector_id?(String(me.id)===cfg.collector_id?'Conta corresponde à configuração.':'Conta diferente da configuração; reconecte antes de comprar.'):'Use Conectar automaticamente para ativar.';
+  return edit(i,{embeds:[emb('Mercado Pago | Conexão autenticada',`**Conta identificada:** \`${String(me.id)}\`\n${collector}\n**Diagnóstico:** ${paymentStatus(paymentEnv,cfg)}\n**Pix nos meios de pagamento:** ${pixStatus}\nTeste de consulta. A aprovação de cobranças é avaliada pelo Mercado Pago.`)],components:[row(b('eco:payconnect','Conectar automaticamente',ButtonStyle.Success)),back()]});
+ }
  if(['payconnect','collector','collectorform'].includes(action)){const me=await mp('/users/me');const value=String(me.id||'');if(!/^\d+$/.test(value))return edit(i,'A API não retornou um identificador de conta válido.');const old=await payConfig();await result(db.from('frio_payment_config').upsert({id:1,collector_id:value,enabled:true,updated_at:now()}));await audit(db,'PAYMENT_CONFIGURED',{actor_id:i.user.id,detail:{collector_id:value,previous_collector:old?.collector_id||null,mode:prod?'production':demoMode?'test':'disabled',confirmation:'polling'}});return edit(i,await paymentPanel());}
  if(action==='customerform'){const uid=i.fields.getTextInputValue('value').trim();if(!snow(uid))return edit(i,'ID inválido.');await audit(db,'DEV_CUSTOMER_VIEW',{actor_id:i.user.id,owner_id:uid});return edit(i,await listLicenses(i,uid));}
  if(action==='serverform'){
@@ -583,9 +646,9 @@ async function handler(i){if(i.isChatInputCommand()){const c=i.commandName;if(c=
   const o=await readOrder(action==='devorderform'?i.fields.getTextInputValue('value').trim():id);
   if(!o||o.deleted_at)return edit(i,'Pedido indisponível.');
   const events=await result(db.from('frio_audit').select('action,detail').eq('order_id',o.id)
-   .in('action',['CHECKOUT_SETUP_FAILED','PIX_CREATION_REJECTED','PIX_CREATION_UNCERTAIN','PIX_CLOSED','PIX_CREATED']).order('id',{ascending:false}).limit(1));
-  const diagnostic=formatPaymentDiagnostic(events[0]);
-  return edit(i,{embeds:[emb('Detalhes do pedido',`Pedido \`${o.id}\` • ${label(o.product)} • ${money(o.price_cents)} • ${o.status}\n\n**Último evento Pix**\n${diagnostic}\n\nA exclusão retira o pedido das listas e preserva a conciliação.`)],
+   .in('action',['CHECKOUT_SETUP_FAILED','PIX_CREATION_REJECTED','PIX_CREATION_UNCERTAIN','PIX_PROCESS_UNCONFIRMED','PIX_CLOSED','PIX_CREATED']).order('id',{ascending:false}).limit(5));
+  const diagnostic=events.length?events.map(formatPaymentDiagnostic).join('\n'):formatPaymentDiagnostic(null);
+  return edit(i,{embeds:[emb('Detalhes do pedido',`Pedido \`${o.id}\` • ${label(o.product)} • ${money(o.price_cents)} • ${o.status}\n\n**Histórico recente do Pix**\n${diagnostic}\n\nA exclusão retira o pedido das listas e preserva a conciliação.`)],
    components:[row(b(`eco:devorderdelete:${o.id}`,'Confirmar exclusão',ButtonStyle.Danger),b('eco:orders','Voltar'))]});
  }
  if(action==='devorderdelete'&&i.isButton()&&uuid(id)){
