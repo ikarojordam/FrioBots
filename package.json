@@ -1,6 +1,6 @@
 {
   "name": "frio-manager",
-  "version": "7.0.0-beta.15",
+  "version": "7.0.0-beta.16",
   "description": "Frio Manager — base original e ecossistema",
   "main": "src/index.js",
   "engines": {
@@ -11,7 +11,7 @@
     "check": "find src -name \"*.js\" -exec node --check {} \\;",
     "scan:secrets": "node src/scripts/scan-secrets.js",
     "audit:prod": "npm audit --omit=dev --audit-level=high",
-    "test": "node --test src/tests/*.test.js",
+    "test": "node --test src/tests/*.test.js src/tests/*.test.cjs",
     "verify": "npm run check && npm test && npm run scan:secrets"
   },
   "dependencies": {

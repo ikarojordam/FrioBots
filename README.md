@@ -103,3 +103,13 @@ Mantém o fluxo e as validações da Beta.13. A linha `[PIX_CREATE]` registra ag
 - Em caso de resposta incerta, o bot consulta o pedido existente, sem gerar outra cobrança automaticamente. A exibição do QR requer correspondência da order e do recibo pendente retornados pelo provedor. A licença só é liberada após confirmação independente da transação aprovada, em ambiente real, com valor, moeda, conta e referência correspondentes. Se a conta não tiver acesso à Orders API ou à consulta do recibo, o bot mantém o pedido em revisão e não libera a licença.
 - Diagnóstico sanitizado dos formatos de erro `cause` e `errors`, sem registrar dados do pagador, credenciais ou resposta bruta. Carrinhos, logs, cargos, catálogo, verificação e licenças preservados. Módulos de apostas monetárias continuam desativados.
 - Validação: 99 testes locais (incluindo fixtures sintéticas da Orders API), sem chamadas reais de cobrança. A conta responsável deve homologar a integração e cumprir os requisitos do provedor; a causa específica da rejeição HTTP 400 original não foi retornada nos registros.
+
+
+## Beta.16 — estados de carrinho e diagnóstico
+- HTTP 402: estado de revisão e reconciliação somente por leitura da ordem existente, sem gerar cobrança duplicada.
+- Painel não chama uma cobrança de aguardando pagamento até os dados serem validados.
+- Cancelamento de rascunho, demonstração ou estado terminal permitido: preserva auditoria, exclui apenas o tópico privado vinculado ao pedido. Cobrança ainda incerta/ativa exige conferência antes de encerrar.
+- Logs do provedor incluem códigos/status_detail sanitizados e request ID em formato UUID, sem corpo bruto.
+- Não há migração SQL nova; mantenha as migrações anteriores.
+- Removida a elevação automática de cargos DEV no Discord. O proprietário da guild administra seus cargos, e a autorização interna continua separada.
+- Testes locais com dados simulados; não foram feitas transações reais. O HTTP 402 pode decorrer de restrições externas que precisam ser verificadas pelo responsável autorizado pela integração.
